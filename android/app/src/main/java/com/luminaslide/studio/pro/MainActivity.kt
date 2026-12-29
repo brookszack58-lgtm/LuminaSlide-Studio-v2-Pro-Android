@@ -7,7 +7,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -34,8 +36,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var cameraController: NativeCameraOverlayController
+    private lateinit var externalStageController: ExternalStageController
     private val wifiSignalingServer = LocalWifiSignalingServer()
     private var nativeBridge: LuminaNativeBridge? = null
+    @Volatile private var handsFreeKeysEnabled = false
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
@@ -115,6 +119,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         cameraController = NativeCameraOverlayController(this, webView)
+        externalStageController = ExternalStageController(this)
 
         rootContainer.addView(
             webView,
@@ -159,7 +164,11 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             webView = webView,
             cameraController = cameraController,
+            externalStageController = externalStageController,
             wifiSignalingServer = wifiSignalingServer,
+            setHandsFreeKeys = { enabled ->
+                handsFreeKeysEnabled = enabled
+            },
             ensureCameraPermission = { cb ->
                 if (hasPermission(Manifest.permission.CAMERA)) {
                     cb(true)
@@ -350,8 +359,42 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handsFreeKeysEnabled) {
+            val action = when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "next"
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                KeyEvent.KEYCODE_DPAD_LEFT -> "prev"
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_HEADSETHOOK -> "toggle-pause"
+                else -> null
+            }
+            if (action != null) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    webView.evaluateJavascript(
+                        "window.__luminaRemoteKey && window.__luminaRemoteKey('$action');",
+                        null
+                    )
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onPause() {
         super.onPause()
+        handsFreeKeysEnabled = false
+        val lp = window.attributes
+        if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = lp
+        }
         cameraController.stopCamera()
     }
 

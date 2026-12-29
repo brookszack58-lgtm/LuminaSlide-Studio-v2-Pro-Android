@@ -147,10 +147,19 @@ class AICameraStudioEngine {
 
   private effectiveMode: 'fluid' | 'ultra' = resolveCameraPerformanceProfile('auto').effectiveMode;
   private autoDowngradedToFluid = false;
+  private batterySaver = false;
   private slowFrameStreak = 0;
   private avgFrameMs = 0;
 
   private listeners = new Set<(snap: AICameraStatusSnapshot) => void>();
+
+  public setBatterySaver(enabled: boolean) {
+    this.batterySaver = Boolean(enabled);
+    if (this.batterySaver && this.effectiveMode !== 'fluid') {
+      this.effectiveMode = 'fluid';
+      this.emitStatus();
+    }
+  }
 
   constructor() {
     if (typeof document !== 'undefined') {
@@ -558,7 +567,7 @@ class AICameraStudioEngine {
     }
 
     const profile =
-      config.performanceMode === 'auto' && this.autoDowngradedToFluid
+      this.batterySaver || (config.performanceMode === 'auto' && this.autoDowngradedToFluid)
         ? resolveCameraPerformanceProfile('fluid', undefined, isRemoteHd)
         : resolveCameraPerformanceProfile(config.performanceMode, undefined, isRemoteHd);
 
@@ -568,8 +577,12 @@ class AICameraStudioEngine {
     }
 
     const now = performance.now();
+    const minRenderInterval = this.batterySaver ? Math.max(56, profile.frameIntervalMs) : profile.frameIntervalMs;
+    const minSegmentInterval = this.batterySaver ? Math.max(220, profile.segmentIntervalMs * 2) : profile.segmentIntervalMs;
+    const minFaceInterval = this.batterySaver ? Math.max(140, profile.faceDetectIntervalMs * 2) : profile.faceDetectIntervalMs;
+
     // Deduplicate calls within profile frame interval (shared by Stage, Popover, and Recorder)
-    if (now - this.lastRenderAt < profile.frameIntervalMs) {
+    if (now - this.lastRenderAt < minRenderInterval) {
       return renderer.canvas;
     }
     this.lastRenderAt = now;
@@ -602,7 +615,7 @@ class AICameraStudioEngine {
 
     // Stagger AI models so segmentation and face landmarks never block the same frame
     let ranAiThisFrame = false;
-    if (needsSeg && this.segmenter && now - this.lastSegmentAt >= profile.segmentIntervalMs) {
+    if (needsSeg && this.segmenter && now - this.lastSegmentAt >= minSegmentInterval) {
       this.lastSegmentAt = now;
       this.updatePersonMask(video, tsMs);
       ranAiThisFrame = true;
@@ -611,7 +624,7 @@ class AICameraStudioEngine {
       !ranAiThisFrame &&
       needsFaceMesh &&
       this.faceLandmarker &&
-      now - this.lastFaceDetectAt >= profile.faceDetectIntervalMs
+      now - this.lastFaceDetectAt >= minFaceInterval
     ) {
       this.lastFaceDetectAt = now;
       this.updateFaceMask(video, tsMs);

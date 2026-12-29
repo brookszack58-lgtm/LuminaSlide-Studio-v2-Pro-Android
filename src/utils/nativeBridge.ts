@@ -1,4 +1,11 @@
 import { getColorFilterIndex, type FacecamConfig } from './cameraBeauty';
+import type {
+  AudienceHubConnectionInfo,
+  AudienceHubSnapshot,
+  AudiencePollState,
+  ExternalDisplayStatus,
+} from '../services/audienceHub';
+import type { HandsFreeAction } from '../services/handsFreeControl';
 
 export interface NativeCameraEvent {
   active: boolean;
@@ -36,6 +43,7 @@ export interface WifiSignalingHostInfo {
   ip: string;
   port: number;
   pin: string;
+  token?: string;
   error?: string;
 }
 
@@ -87,6 +95,24 @@ export interface LuminaNativeBridgeApi {
   ): void;
   generateQrSvg(text: string): string;
   decodeQrFromJpegBase64(b64: string): string;
+  getExternalDisplayStatus?(): string;
+  startExternalDisplay?(): string;
+  stopExternalDisplay?(): void;
+  startAudienceStageHub?(): string;
+  stopAudienceStageHub?(): void;
+  updateStageFrame?(
+    base64Jpeg: string,
+    blackout: boolean,
+    slideTitle: string,
+    slideNumber: number,
+    totalSlides: number
+  ): void;
+  setAudienceHandoutHtml?(html: string): void;
+  setAudiencePoll?(pollJson: string): void;
+  getAudienceHubSnapshot?(): string;
+  updateAudienceQuestion?(id: string, action: string): void;
+  setHandsFreeKeysEnabled?(enabled: boolean): void;
+  setBatterySaverMode?(enabled: boolean): void;
 }
 
 declare global {
@@ -105,6 +131,7 @@ declare global {
       message: string,
       bytes: number
     ) => void;
+    __luminaRemoteKey?: (action: string) => void;
   }
 }
 
@@ -627,3 +654,166 @@ export async function trimAndExportVideoNative(
     }
   });
 }
+
+// ---------- External HDMI Stage, Audience QR Hub, Hands-Free & Battery Saver ----------
+
+export function getExternalDisplayStatus(): ExternalDisplayStatus {
+  const fallback: ExternalDisplayStatus = {
+    available: false,
+    active: false,
+    displayCount: 0,
+    displayName: '',
+  };
+  try {
+    const raw = getBridge()?.getExternalDisplayStatus?.();
+    if (!raw) return fallback;
+    const p = JSON.parse(raw) as Partial<ExternalDisplayStatus>;
+    return {
+      available: Boolean(p.available),
+      active: Boolean(p.active),
+      displayCount: Number(p.displayCount) || 0,
+      displayName: typeof p.displayName === 'string' ? p.displayName : '',
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function startExternalDisplay(): { ok: boolean; displayName?: string; error?: string } {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.startExternalDisplay !== 'function') {
+    return { ok: false, error: 'Salida HDMI nativa disponible en la app Android. Usa Ventana Público o Proyector Wi-Fi.' };
+  }
+  try {
+    const raw = bridge.startExternalDisplay();
+    return JSON.parse(raw) as { ok: boolean; displayName?: string; error?: string };
+  } catch {
+    return { ok: false, error: 'No se pudo iniciar la salida externa.' };
+  }
+}
+
+export function stopExternalDisplay(): void {
+  try {
+    getBridge()?.stopExternalDisplay?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function startAudienceStageHub(): AudienceHubConnectionInfo | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.startAudienceStageHub !== 'function') return null;
+  try {
+    const raw = bridge.startAudienceStageHub();
+    const parsed = JSON.parse(raw) as Partial<AudienceHubConnectionInfo>;
+    return {
+      ok: Boolean(parsed.ok),
+      ip: typeof parsed.ip === 'string' ? parsed.ip : '',
+      port: typeof parsed.port === 'number' ? parsed.port : 18765,
+      token: typeof parsed.token === 'string' ? parsed.token : '',
+      pin: typeof parsed.pin === 'string' ? parsed.pin : '',
+      error: typeof parsed.error === 'string' ? parsed.error : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function stopAudienceStageHub(): void {
+  try {
+    getBridge()?.stopAudienceStageHub?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function pushNativeStageFrame(
+  base64Jpeg: string,
+  blackout: boolean,
+  slideTitle: string,
+  slideNumber: number,
+  totalSlides: number
+): void {
+  try {
+    getBridge()?.updateStageFrame?.(
+      base64Jpeg,
+      Boolean(blackout),
+      slideTitle,
+      slideNumber,
+      totalSlides
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function setNativeAudienceHandoutHtml(html: string): void {
+  try {
+    getBridge()?.setAudienceHandoutHtml?.(html);
+  } catch {
+    // ignore
+  }
+}
+
+export function setNativeAudiencePoll(poll: AudiencePollState | null): void {
+  try {
+    getBridge()?.setAudiencePoll?.(poll ? JSON.stringify(poll) : '');
+  } catch {
+    // ignore
+  }
+}
+
+export function getNativeAudienceHubSnapshot(): AudienceHubSnapshot | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.getAudienceHubSnapshot !== 'function') return null;
+  try {
+    const raw = bridge.getAudienceHubSnapshot();
+    if (!raw) return null;
+    return JSON.parse(raw) as AudienceHubSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function updateNativeAudienceQuestion(
+  id: string,
+  action: 'pin' | 'unpin' | 'answered' | 'delete' | 'clear'
+): void {
+  try {
+    getBridge()?.updateAudienceQuestion?.(id, action);
+  } catch {
+    // ignore
+  }
+}
+
+export function setNativeHandsFreeKeysEnabled(enabled: boolean): void {
+  try {
+    getBridge()?.setHandsFreeKeysEnabled?.(Boolean(enabled));
+  } catch {
+    // ignore
+  }
+}
+
+export function setNativeBatterySaverMode(enabled: boolean): void {
+  try {
+    getBridge()?.setBatterySaverMode?.(Boolean(enabled));
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeNativeRemoteKey(cb: (action: HandsFreeAction) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (raw: string) => {
+    if (raw === 'next' || raw === 'prev' || raw === 'toggle-pause') {
+      cb(raw);
+    }
+  };
+  window.__luminaRemoteKey = handler;
+  return () => {
+    if (window.__luminaRemoteKey === handler) {
+      window.__luminaRemoteKey = undefined;
+    }
+  };
+}
+

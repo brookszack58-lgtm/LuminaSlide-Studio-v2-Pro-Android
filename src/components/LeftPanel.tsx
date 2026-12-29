@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Images,
   Layers,
+  LayoutTemplate,
   Lock,
   Plus,
   Shapes,
@@ -19,6 +20,7 @@ import {
   Trash2,
   Type,
   Unlock,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { StudioStore } from '../store/useStudioStore';
@@ -36,6 +38,7 @@ import { renderFullSlideToCanvas } from '../services/exporters';
 interface LeftPanelProps {
   store: StudioStore;
   onOpenDocsImport: () => void;
+  onOpenSlideCreator?: (tab: 'templates' | 'notes') => void;
   onCloseMobile?: () => void;
 }
 
@@ -85,7 +88,12 @@ const SlideThumbnail: React.FC<{
   );
 };
 
-export const LeftPanel: React.FC<LeftPanelProps> = ({ store, onOpenDocsImport, onCloseMobile }) => {
+export const LeftPanel: React.FC<LeftPanelProps> = ({
+  store,
+  onOpenDocsImport,
+  onOpenSlideCreator,
+  onCloseMobile,
+}) => {
   const [activeTab, setActiveTab] = useState<'slides' | 'layers' | 'script'>('slides');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
@@ -248,6 +256,28 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({ store, onOpenDocsImport, o
                 </button>
               )}
             </div>
+            {onOpenSlideCreator && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  id="btn-left-templates"
+                  type="button"
+                  onClick={() => onOpenSlideCreator('templates')}
+                  className="studio-btn h-7 px-2 rounded-lg bg-[#D4A853]/12 hover:bg-[#D4A853]/22 border border-[#D4A853]/35 text-[10.5px] font-semibold text-[#F3CF86] flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3 h-3 shrink-0" />
+                  <span>Plantillas</span>
+                </button>
+                <button
+                  id="btn-left-notes-to-slides"
+                  type="button"
+                  onClick={() => onOpenSlideCreator('notes')}
+                  className="studio-btn h-7 px-2 rounded-lg bg-[#38BDF8]/12 hover:bg-[#38BDF8]/22 border border-[#38BDF8]/35 text-[10.5px] font-semibold text-[#7DD3FC] flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Wand2 className="w-3 h-3 shrink-0" />
+                  <span>Notas → Láminas</span>
+                </button>
+              </div>
+            )}
             {store.project.slides.length > 0 && confirmClear && (
               <div className="rounded-lg bg-red-500/10 border border-red-500/35 p-2 space-y-1.5">
                 <p className="text-[11px] font-medium text-red-200 text-center">

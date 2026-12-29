@@ -25,7 +25,9 @@ class LuminaNativeBridge(
     private val activity: AppCompatActivity,
     private val webView: WebView,
     private val cameraController: NativeCameraOverlayController,
+    private val externalStageController: ExternalStageController,
     private val wifiSignalingServer: LocalWifiSignalingServer,
+    private val setHandsFreeKeys: (Boolean) -> Unit,
     private val ensureCameraPermission: ((Boolean) -> Unit) -> Unit,
 ) {
     private data class PendingTransfer(
@@ -39,6 +41,8 @@ class LuminaNativeBridge(
     private val lanExecutor = Executors.newCachedThreadPool()
 
     fun release() {
+        setHandsFreeKeys(false)
+        externalStageController.release()
         wifiSignalingServer.stop()
         lanExecutor.shutdownNow()
     }
@@ -461,6 +465,95 @@ class LuminaNativeBridge(
     @JavascriptInterface
     fun decodeQrFromJpegBase64(b64: String): String {
         return NativeQrHelper.decodeQrFromJpegBase64(b64)
+    }
+
+    // ---------- External HDMI Stage, Interactive Audience Hub, Hands-Free & Battery Saver ----------
+
+    @JavascriptInterface
+    fun getExternalDisplayStatus(): String {
+        return externalStageController.getStatusJson()
+    }
+
+    @JavascriptInterface
+    fun startExternalDisplay(): String {
+        return externalStageController.start()
+    }
+
+    @JavascriptInterface
+    fun stopExternalDisplay() {
+        externalStageController.stop()
+    }
+
+    @JavascriptInterface
+    fun startAudienceStageHub(): String {
+        return wifiSignalingServer.ensureStarted().toJson()
+    }
+
+    @JavascriptInterface
+    fun stopAudienceStageHub() {
+        wifiSignalingServer.clearAudienceHub()
+    }
+
+    @JavascriptInterface
+    fun updateStageFrame(
+        base64Jpeg: String,
+        blackout: Boolean,
+        slideTitle: String,
+        slideNumber: Int,
+        totalSlides: Int,
+    ) {
+        if (externalStageController.isActive()) {
+            externalStageController.pushFrame(base64Jpeg, blackout)
+        }
+        val bytes = if (blackout || base64Jpeg.isBlank()) {
+            null
+        } else {
+            try {
+                val stripped = base64Jpeg.substringAfter("base64,", base64Jpeg)
+                Base64.decode(stripped, Base64.DEFAULT)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        wifiSignalingServer.updateStageFrame(bytes, blackout, slideTitle, slideNumber, totalSlides)
+    }
+
+    @JavascriptInterface
+    fun setAudienceHandoutHtml(html: String) {
+        wifiSignalingServer.setHandoutHtml(html)
+    }
+
+    @JavascriptInterface
+    fun setAudiencePoll(pollJson: String) {
+        wifiSignalingServer.setPoll(pollJson)
+    }
+
+    @JavascriptInterface
+    fun getAudienceHubSnapshot(): String {
+        return wifiSignalingServer.getAudienceSnapshotJson()
+    }
+
+    @JavascriptInterface
+    fun updateAudienceQuestion(id: String, action: String) {
+        wifiSignalingServer.updateQuestion(id, action)
+    }
+
+    @JavascriptInterface
+    fun setHandsFreeKeysEnabled(enabled: Boolean) {
+        setHandsFreeKeys(enabled)
+    }
+
+    @JavascriptInterface
+    fun setBatterySaverMode(enabled: Boolean) {
+        activity.runOnUiThread {
+            val lp = activity.window.attributes
+            lp.screenBrightness = if (enabled) {
+                0.32f
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            activity.window.attributes = lp
+        }
     }
 
     private fun emitCameraEvent(active: Boolean, error: String?) {

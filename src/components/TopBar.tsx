@@ -19,6 +19,7 @@ import {
   History,
   ImagePlus,
   Layers,
+  LayoutTemplate,
   List,
   Loader2,
   Magnet,
@@ -62,6 +63,7 @@ interface TopBarProps {
   store: StudioStore;
   onOpenImportModal: () => void;
   onOpenDocsImport: () => void;
+  onOpenSlideCreator?: (tab: 'templates' | 'notes') => void;
   onOpenExportModal: () => void;
   onOpenAISettings: () => void;
   onOpenLivePresentation: () => void;
@@ -80,6 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   store,
   onOpenImportModal,
   onOpenDocsImport,
+  onOpenSlideCreator,
   onOpenExportModal,
   onOpenAISettings,
   onOpenLivePresentation,
@@ -251,6 +254,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Upload className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
           <span className="hidden sm:inline">Importar</span>
         </button>
+
+        {onOpenSlideCreator && (
+          <button
+            id="btn-topbar-templates"
+            type="button"
+            onClick={() => onOpenSlideCreator('templates')}
+            className="studio-btn inline-flex items-center gap-1 h-8 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/30 text-[11px] font-medium text-[#F3CF86] shrink-0 whitespace-nowrap"
+            title="Plantillas editoriales 1 clic y convertidor Notas → Láminas"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+            <span className="hidden md:inline">Plantillas</span>
+          </button>
+        )}
       </div>
 
       {/* Center: Studio Tools + OCR + Compare + Add + Zoom */}

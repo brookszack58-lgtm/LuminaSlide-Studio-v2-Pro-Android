@@ -11,6 +11,7 @@ import { AISettingsModal } from './components/AISettingsModal';
 import { OcrSurgeryModal } from './components/OcrSurgeryModal';
 import { RehearsalCoachModal } from './components/RehearsalCoachModal';
 import { SnapshotsModal } from './components/SnapshotsModal';
+import { SlideCreatorModal } from './components/SlideCreatorModal';
 import {
   AudienceProjectorView,
   LivePresentationModal,
@@ -57,6 +58,7 @@ function StudioWorkspace() {
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
   const [coachModalOpen, setCoachModalOpen] = useState(false);
   const [snapshotsModalOpen, setSnapshotsModalOpen] = useState(false);
+  const [creatorModalTab, setCreatorModalTab] = useState<'templates' | 'notes' | null>(null);
   const [remoteSenderOpen, setRemoteSenderOpen] = useState(false);
   const [globalDragOver, setGlobalDragOver] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -91,7 +93,8 @@ function StudioWorkspace() {
         aiModalOpen ||
         ocrModalOpen ||
         coachModalOpen ||
-        snapshotsModalOpen
+        snapshotsModalOpen ||
+        creatorModalTab !== null
       )
         return;
 
@@ -157,6 +160,7 @@ function StudioWorkspace() {
     ocrModalOpen,
     coachModalOpen,
     snapshotsModalOpen,
+    creatorModalTab,
   ]);
 
   const handleQuickImportFiles = async (files: FileList) => {
@@ -237,6 +241,7 @@ function StudioWorkspace() {
         store={store}
         onOpenImportModal={() => openImportModal('slides')}
         onOpenDocsImport={() => openImportModal('docs')}
+        onOpenSlideCreator={(tab) => setCreatorModalTab(tab)}
         onOpenExportModal={() => {
           if (store.activeSlide) setExportModalOpen(true);
         }}
@@ -283,6 +288,10 @@ function StudioWorkspace() {
             onOpenDocsImport={() => {
               setMobilePanel('none');
               openImportModal('docs');
+            }}
+            onOpenSlideCreator={(tab) => {
+              setMobilePanel('none');
+              setCreatorModalTab(tab);
             }}
             onCloseMobile={() => setMobilePanel('none')}
           />
@@ -402,6 +411,22 @@ function StudioWorkspace() {
           project={store.project}
           onRestore={store.loadNewProject}
           onClose={() => setSnapshotsModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {creatorModalTab !== null && (
+        <SlideCreatorModal
+          initialTab={creatorModalTab}
+          hasExistingSlides={store.project.slides.length > 0}
+          onInsertSlides={(slides, replaceAll) => {
+            if (replaceAll) {
+              store.addSlides(slides, true);
+            } else {
+              store.insertSlidesAfterActive(slides);
+            }
+          }}
+          onClose={() => setCreatorModalTab(null)}
           onNotify={notify}
         />
       )}

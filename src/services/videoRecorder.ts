@@ -11,6 +11,7 @@ import {
   type FacecamRect,
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from './aiCameraEngine';
+import { computeNoiseGateGain, liveAudioStudio } from './liveAudioStudio';
 import { injectWebmDuration } from '../utils/webmDuration';
 import {
   saveBlobCrossPlatform,
@@ -70,6 +71,7 @@ export interface LiveStudioRecordingHandle {
   getElapsedMs: () => number;
   /** Live normalized voice/audio VU meter level 0..1 */
   getAudioLevel: () => number;
+  setNoiseReduction?: (enabled: boolean) => void;
   hasMicAudio: boolean;
   hasSystemAudio: boolean;
   audioSourceUsed: RecordingAudioSource;
@@ -554,6 +556,9 @@ export interface StartLiveStudioRecordingOptions {
   includeMic: boolean;
   audioSource?: RecordingAudioSource;
   remoteAudioStream?: MediaStream | null;
+  extraAudioStream?: MediaStream | null;
+  noiseReduction?: boolean;
+  onVoiceLevel?: (level01: number) => void;
   preferMp4?: boolean;
   getFrameState: () => LiveRecordingFrameState;
   onExternalStop?: () => void;
@@ -705,15 +710,24 @@ export async function startLiveStudioRecording(
           ? 'local'
           : 'none';
 
-  // 3) Set up Web Audio mixer + broadcast voice processing chain + live VU analyser
+  // 3) Set up Web Audio mixer + broadcast voice processing chain + noise reduction + studio music/SFX bus
   let audioCtx: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
+  let voiceAnalyser: AnalyserNode | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
   let analyserData: Uint8Array<ArrayBuffer> | null = null;
+  let voiceAnalyserData: Uint8Array<ArrayBuffer> | null = null;
+  let noiseGateGain: GainNode | null = null;
+  let highpassFilter: BiquadFilterNode | null = null;
+  let deBoomFilter: BiquadFilterNode | null = null;
+  let presenceFilter: BiquadFilterNode | null = null;
+  let noiseReductionEnabled = options.noiseReduction ?? true;
 
   const displayAudioTracks = displayStream?.getAudioTracks() || [];
   hasSystemAudio = displayAudioTracks.length > 0;
-  const hasAnyAudio = hasMicAudio || hasRemoteMicAudio || hasSystemAudio;
+  const extraAudioTracks = options.extraAudioStream?.getAudioTracks() || [];
+  const hasExtraAudio = extraAudioTracks.length > 0;
+  const hasAnyAudio = hasMicAudio || hasRemoteMicAudio || hasSystemAudio || hasExtraAudio;
 
   if (hasAnyAudio && typeof AudioContext !== 'undefined') {
     try {
@@ -727,10 +741,30 @@ export async function startLiveStudioRecording(
       analyser.smoothingTimeConstant = 0.72;
       analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-      // Broadcast voice processing chain (removes rumble, levels speaking volume cleanly)
-      const highpass = audioCtx.createBiquadFilter();
-      highpass.type = 'highpass';
-      highpass.frequency.value = 85;
+      // Dedicated voice-only analyser so background music/SFX never self-duck
+      voiceAnalyser = audioCtx.createAnalyser();
+      voiceAnalyser.fftSize = 256;
+      voiceAnalyser.smoothingTimeConstant = 0.65;
+      voiceAnalyserData = new Uint8Array(new ArrayBuffer(voiceAnalyser.frequencyBinCount));
+
+      // Broadcast voice processing chain + ambient noise reduction EQ/gate
+      highpassFilter = audioCtx.createBiquadFilter();
+      highpassFilter.type = 'highpass';
+      highpassFilter.frequency.value = noiseReductionEnabled ? 125 : 85;
+
+      deBoomFilter = audioCtx.createBiquadFilter();
+      deBoomFilter.type = 'lowshelf';
+      deBoomFilter.frequency.value = 220;
+      deBoomFilter.gain.value = noiseReductionEnabled ? -4 : 0;
+
+      presenceFilter = audioCtx.createBiquadFilter();
+      presenceFilter.type = 'peaking';
+      presenceFilter.frequency.value = 3200;
+      presenceFilter.Q.value = 1.0;
+      presenceFilter.gain.value = noiseReductionEnabled ? 2.5 : 0;
+
+      noiseGateGain = audioCtx.createGain();
+      noiseGateGain.gain.value = 1.0;
 
       const compressor = audioCtx.createDynamicsCompressor();
       compressor.threshold.value = -22;
@@ -742,20 +776,24 @@ export async function startLiveStudioRecording(
       const makeupGain = audioCtx.createGain();
       makeupGain.gain.value = 1.25;
 
-      highpass.connect(compressor);
+      highpassFilter.connect(deBoomFilter);
+      deBoomFilter.connect(presenceFilter);
+      presenceFilter.connect(voiceAnalyser);
+      voiceAnalyser.connect(noiseGateGain);
+      noiseGateGain.connect(compressor);
       compressor.connect(makeupGain);
       makeupGain.connect(analyser);
       makeupGain.connect(audioDest);
 
       if (micStream && hasMicAudio) {
         const micSource = audioCtx.createMediaStreamSource(micStream);
-        micSource.connect(highpass);
+        micSource.connect(highpassFilter);
       }
 
       if (wantsRemoteMic && hasRemoteMicAudio) {
         const remoteStreamOnly = new MediaStream(remoteAudioTracks);
         const remoteSource = audioCtx.createMediaStreamSource(remoteStreamOnly);
-        remoteSource.connect(highpass);
+        remoteSource.connect(highpassFilter);
       }
 
       if (displayStream && hasSystemAudio) {
@@ -767,11 +805,22 @@ export async function startLiveStudioRecording(
         sysGain.connect(analyser);
         sysGain.connect(audioDest);
       }
+
+      if (hasExtraAudio && options.extraAudioStream) {
+        const busStream = new MediaStream(extraAudioTracks);
+        const busSource = audioCtx.createMediaStreamSource(busStream);
+        const studioBusGain = audioCtx.createGain();
+        studioBusGain.gain.value = 1.0;
+        busSource.connect(studioBusGain);
+        studioBusGain.connect(audioDest);
+      }
     } catch {
       // Fallback: attach raw audio track directly if AudioContext fails
       audioCtx = null;
       audioDest = null;
       analyser = null;
+      voiceAnalyser = null;
+      noiseGateGain = null;
     }
   }
 
@@ -1000,6 +1049,26 @@ export async function startLiveStudioRecording(
   const frameIntervalId = window.setInterval(() => {
     if (!paused) paintFrame();
   }, 33);
+
+  // Voice-only RMS monitor driving noise gate + live background music auto-ducking
+  const voicePollIntervalId = window.setInterval(() => {
+    if (paused || !voiceAnalyser || !voiceAnalyserData || !audioCtx) return;
+    voiceAnalyser.getByteTimeDomainData(voiceAnalyserData);
+    let sumSq = 0;
+    for (let i = 0; i < voiceAnalyserData.length; i++) {
+      const v = (voiceAnalyserData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / voiceAnalyserData.length);
+    if (noiseGateGain) {
+      const gate = computeNoiseGateGain(rms, noiseReductionEnabled);
+      noiseGateGain.gain.setTargetAtTime(gate, audioCtx.currentTime, gate < 1 ? 0.06 : 0.015);
+    }
+    const voiceLevel = Math.min(1, rms * 3.8);
+    liveAudioStudio.updateSpeechLevel(voiceLevel);
+    options.onVoiceLevel?.(voiceLevel);
+  }, 40);
+
   const startedAt = performance.now();
   recorder.start(250);
 
@@ -1037,9 +1106,11 @@ export async function startLiveStudioRecording(
 
   const cleanupResources = () => {
     window.clearInterval(frameIntervalId);
+    window.clearInterval(voicePollIntervalId);
     canvasStream.getTracks().forEach((t) => t.stop());
     micStream?.getTracks().forEach((t) => t.stop());
     displayStream?.getTracks().forEach((t) => t.stop());
+    // Do NOT stop options.extraAudioStream tracks; owned by liveAudioStudio
     if (displayVideo) {
       displayVideo.srcObject = null;
     }
@@ -1124,6 +1195,18 @@ export async function startLiveStudioRecording(
     return Math.min(1, rms * 3.8);
   };
 
+  const setNoiseReduction = (enabled: boolean) => {
+    noiseReductionEnabled = Boolean(enabled);
+    if (!audioCtx || audioCtx.state === 'closed') return;
+    const t = audioCtx.currentTime;
+    highpassFilter?.frequency.setTargetAtTime(noiseReductionEnabled ? 125 : 85, t, 0.03);
+    deBoomFilter?.gain.setTargetAtTime(noiseReductionEnabled ? -4 : 0, t, 0.03);
+    presenceFilter?.gain.setTargetAtTime(noiseReductionEnabled ? 2.5 : 0, t, 0.03);
+    if (!noiseReductionEnabled && noiseGateGain) {
+      noiseGateGain.gain.setTargetAtTime(1, t, 0.03);
+    }
+  };
+
   return {
     stop,
     pause,
@@ -1131,6 +1214,7 @@ export async function startLiveStudioRecording(
     isPaused: () => paused,
     getElapsedMs,
     getAudioLevel,
+    setNoiseReduction,
     hasMicAudio: hasMicAudio || hasRemoteMicAudio,
     hasSystemAudio,
     audioSourceUsed,

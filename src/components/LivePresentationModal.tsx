@@ -12,6 +12,7 @@ import {
   ExternalLink,
   EyeOff,
   Flashlight,
+  Hand,
   Loader2,
   Maximize2,
   Mic,
@@ -19,9 +20,11 @@ import {
   Minimize2,
   Monitor,
   MousePointer,
+  Music2,
   Pause,
   Pencil,
   Play,
+  Radio,
   RotateCcw,
   Scissors,
   Share2,
@@ -68,18 +71,32 @@ import {
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from '../services/aiCameraEngine';
 import {
+  getExternalDisplayStatus,
+  getNativeAudienceHubSnapshot,
   getNativeCameraCapabilities,
   hideNativeCameraRect,
   isNativeCameraAvailable,
+  pushNativeStageFrame,
+  saveBlobCrossPlatform,
+  setNativeAudienceHandoutHtml,
+  setNativeAudiencePoll,
+  setNativeBatterySaverMode,
   setNativeCameraExposure,
   setNativeCameraFocus,
   setNativeCameraZoom,
+  setNativeHandsFreeKeysEnabled,
   setNativeKeepScreenOn,
+  startAudienceStageHub,
+  startExternalDisplay,
   startNativeCamera,
+  stopAudienceStageHub,
+  stopExternalDisplay,
   stopNativeCamera,
+  subscribeNativeRemoteKey,
   switchNativeCameraLens,
   syncNativeBeautyConfig,
   syncNativeCameraRect,
+  updateNativeAudienceQuestion,
   type NativeCameraHardwareCapabilities,
 } from '../utils/nativeBridge';
 import {
@@ -94,6 +111,30 @@ import {
   CameraBeautyPopover,
   type RemoteCameraHostUiState,
 } from './CameraBeautyPopover';
+import {
+  LiveAudioPopover,
+  LiveAudiencePopover,
+  LiveHandsFreePopover,
+} from './LiveStudioPopovers';
+import {
+  liveAudioStudio,
+  type LiveAudioState,
+  type MusicTrackId,
+  type SoundEffectId,
+} from '../services/liveAudioStudio';
+import {
+  buildPresentationHandoutHtml,
+  computePollPercentages,
+  createPollState,
+  type AudienceHubSnapshot,
+  type AudiencePollState,
+  type ExternalDisplayStatus,
+} from '../services/audienceHub';
+import {
+  CameraHandGestureDetector,
+  computeSlidePaceStatus,
+  type HandsFreeAction,
+} from '../services/handsFreeControl';
 
 const CHANNEL_NAME = 'luminaslide-live-sync';
 
@@ -102,6 +143,11 @@ type StageTool = 'none' | 'laser' | 'spotlight' | 'draw';
 interface LiveStroke {
   color: string;
   points: Array<{ x: number; y: number }>;
+}
+
+interface PinnedQuestionPayload {
+  author: string;
+  text: string;
 }
 
 interface LiveMessage {
@@ -115,6 +161,8 @@ interface LiveMessage {
   stageTool?: StageTool;
   pointer?: { nx: number; ny: number } | null;
   strokes?: LiveStroke[];
+  poll?: AudiencePollState | null;
+  pinnedQuestion?: PinnedQuestionPayload | null;
 }
 
 function computeCameraTransform(wp: CameraWaypoint | null): string {
@@ -131,7 +179,11 @@ const StageOverlays: React.FC<{
   stageTool: StageTool;
   pointer: { nx: number; ny: number } | null;
   strokes: LiveStroke[];
-}> = ({ stageTool, pointer, strokes }) => (
+  poll?: AudiencePollState | null;
+  pinnedQuestion?: PinnedQuestionPayload | null;
+}> = ({ stageTool, pointer, strokes, poll, pinnedQuestion }) => {
+  const pollStats = poll && poll.showOnStage ? computePollPercentages(poll.counts) : null;
+  return (
   <>
     {/* Live Freehand Annotation Strokes */}
     {strokes.length > 0 && (
@@ -152,6 +204,43 @@ const StageOverlays: React.FC<{
           />
         ))}
       </svg>
+    )}
+
+    {/* Live Audience Poll Overlay */}
+    {poll && poll.showOnStage && pollStats && (
+      <div className="absolute right-3 bottom-3 w-[min(290px,46%)] rounded-xl bg-[#0B0D12]/92 border border-[#D4A853]/55 backdrop-blur-md p-3 shadow-2xl pointer-events-none z-[25] space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-[9px] font-bold uppercase tracking-wider text-[#D4A853]">
+          <span>Encuesta en vivo</span>
+          <span className="font-mono text-[#34D399]">{pollStats.total} votos</span>
+        </div>
+        <div className="text-[11.5px] font-semibold text-white leading-snug">{poll.question}</div>
+        <div className="space-y-1">
+          {poll.options.map((opt, i) => (
+            <div key={i} className="space-y-0.5">
+              <div className="flex justify-between text-[9.5px] text-[#CBD5E1]">
+                <span className="truncate">{opt}</span>
+                <span className="font-mono text-[#F3CF86] ml-1 shrink-0">{pollStats.percentages[i]}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#D4A853] to-[#10B981]"
+                  style={{ width: `${pollStats.percentages[i]}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
+
+    {/* Pinned Audience Q&A Card */}
+    {pinnedQuestion && (
+      <div className="absolute left-3 bottom-3 max-w-[min(360px,52%)] rounded-xl bg-[#0B0D12]/94 border-l-4 border-[#38BDF8] border border-white/10 backdrop-blur-md px-3 py-2.5 shadow-2xl pointer-events-none z-[25]">
+        <div className="text-[9px] font-bold uppercase tracking-wider text-[#7DD3FC]">
+          Pregunta de {pinnedQuestion.author}
+        </div>
+        <div className="text-[11.5px] text-white leading-snug mt-0.5">{pinnedQuestion.text}</div>
+      </div>
     )}
 
     {/* Spotlight Halo (Foco Linterna) */}
@@ -179,7 +268,8 @@ const StageOverlays: React.FC<{
       </div>
     )}
   </>
-);
+  );
+};
 
 const FacecamStageOverlay: React.FC<{
   videoEl: HTMLVideoElement | null;
@@ -294,7 +384,7 @@ const FacecamStageOverlay: React.FC<{
   return (
     <div
       ref={containerRef}
-      className="absolute pointer-events-none z-25"
+      className="absolute pointer-events-none z-[25]"
       style={{
         left: `${(rect.x / CANVAS_WIDTH) * 100}%`,
         top: `${(rect.y / CANVAS_HEIGHT) * 100}%`,
@@ -478,6 +568,8 @@ export const AudienceProjectorView: React.FC = () => {
     stageTool: StageTool;
     pointer: { nx: number; ny: number } | null;
     strokes: LiveStroke[];
+    poll: AudiencePollState | null;
+    pinnedQuestion: PinnedQuestionPayload | null;
     tick: number;
   }>({
     url: '',
@@ -489,6 +581,8 @@ export const AudienceProjectorView: React.FC = () => {
     stageTool: 'none',
     pointer: null,
     strokes: [],
+    poll: null,
+    pinnedQuestion: null,
     tick: 0,
   });
 
@@ -522,6 +616,9 @@ export const AudienceProjectorView: React.FC = () => {
             stageTool: ev.data.stageTool ?? prev.stageTool,
             pointer: ev.data.pointer !== undefined ? ev.data.pointer : prev.pointer,
             strokes: ev.data.strokes ?? prev.strokes,
+            poll: ev.data.poll !== undefined ? ev.data.poll : prev.poll,
+            pinnedQuestion:
+              ev.data.pinnedQuestion !== undefined ? ev.data.pinnedQuestion : prev.pinnedQuestion,
             tick: changed ? prev.tick + 1 : prev.tick,
           };
         });
@@ -590,6 +687,8 @@ export const AudienceProjectorView: React.FC = () => {
             stageTool={frame.stageTool}
             pointer={frame.pointer}
             strokes={frame.strokes}
+            poll={frame.poll}
+            pinnedQuestion={frame.pinnedQuestion}
           />
         </div>
       ) : (
@@ -657,6 +756,32 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [previewDurationSec, setPreviewDurationSec] = useState(0);
   const [exportBusy, setExportBusy] = useState<'gallery' | 'share' | null>(null);
   const [studioPopoverOpen, setStudioPopoverOpen] = useState(false);
+  const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
+  const [audiencePopoverOpen, setAudiencePopoverOpen] = useState(false);
+  const [handsFreePopoverOpen, setHandsFreePopoverOpen] = useState(false);
+
+  // Pillar 1: Live Audio Studio state
+  const [audioState, setAudioState] = useState<LiveAudioState>(() => liveAudioStudio.getState());
+
+  // Pillar 3: Clean External Stage & Audience QR Hub state
+  const [externalDisplay, setExternalDisplay] = useState<ExternalDisplayStatus>(() =>
+    getExternalDisplayStatus()
+  );
+  const [hubActive, setHubActive] = useState(false);
+  const [hubSnapshot, setHubSnapshot] = useState<AudienceHubSnapshot | null>(null);
+  const [localPoll, setLocalPoll] = useState<AudiencePollState | null>(null);
+
+  // Pillar 5: Hands-Free Control, Pacing & Battery Saver state
+  const [handGesturesEnabled, setHandGesturesEnabled] = useState(false);
+  const [lastGestureLabel, setLastGestureLabel] = useState<string | null>(null);
+  const [bluetoothKeysEnabled, setBluetoothKeysEnabled] = useState(false);
+  const [batterySaverMode, setBatterySaverMode] = useState(false);
+  const [showPaceBar, setShowPaceBar] = useState(true);
+  const [defaultSlideTargetSec, setDefaultSlideTargetSec] = useState(45);
+  const [slideElapsedSec, setSlideElapsedSec] = useState(0);
+  const gestureDetectorRef = useRef<CameraHandGestureDetector | null>(null);
+  const lastStagePushAtRef = useRef(0);
+
   const [liveNotice, setLiveNotice] = useState<{
     msg: string;
     tone: 'info' | 'warn' | 'error';
@@ -701,6 +826,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     facecamConfig.cameraEnginePreference === 'native' &&
     facecamConfig.virtualBg.mode === 'none' &&
     !facecamConfig.autoFrame &&
+    !handGesturesEnabled &&
     !recording;
 
   // Live compositor frame refs (always up-to-date for 30fps recording)
@@ -759,11 +885,21 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     setBuildStep(0);
     setActiveCamIndex(-1);
     setStrokes([]);
+    setSlideElapsedSec(0);
   }, [index]);
+
+  const activePoll: AudiencePollState | null = hubSnapshot?.poll ?? localPoll;
+  const activePinnedQuestion: PinnedQuestionPayload | null = useMemo(() => {
+    const q = hubSnapshot?.questions?.find((item) => item.pinned && !item.answered);
+    return q ? { author: q.author, text: q.text } : null;
+  }, [hubSnapshot?.questions]);
 
   useEffect(() => {
     if (!timerRunning) return;
-    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const id = window.setInterval(() => {
+      setElapsedSec((s) => s + 1);
+      setSlideElapsedSec((s) => s + 1);
+    }, 1000);
     return () => window.clearInterval(id);
   }, [timerRunning]);
 
@@ -784,6 +920,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           stageTool,
           pointer,
           strokes,
+          poll: activePoll,
+          pinnedQuestion: activePinnedQuestion,
         } satisfies LiveMessage);
       }
     };
@@ -791,7 +929,19 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       ch.close();
       channelRef.current = null;
     };
-  }, [currentDataUrl, index, blackout, activeTransition, navDirection, cameraTransform, stageTool, pointer, strokes]);
+  }, [
+    currentDataUrl,
+    index,
+    blackout,
+    activeTransition,
+    navDirection,
+    cameraTransform,
+    stageTool,
+    pointer,
+    strokes,
+    activePoll,
+    activePinnedQuestion,
+  ]);
 
   useEffect(() => {
     channelRef.current?.postMessage({
@@ -805,8 +955,22 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       stageTool,
       pointer,
       strokes,
+      poll: activePoll,
+      pinnedQuestion: activePinnedQuestion,
     } satisfies LiveMessage);
-  }, [index, blackout, activeTransition, navDirection, currentDataUrl, cameraTransform, stageTool, pointer, strokes]);
+  }, [
+    index,
+    blackout,
+    activeTransition,
+    navDirection,
+    currentDataUrl,
+    cameraTransform,
+    stageTool,
+    pointer,
+    strokes,
+    activePoll,
+    activePinnedQuestion,
+  ]);
 
   useEffect(() => {
     const handler = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -1299,8 +1463,11 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       return;
     }
     setMicWarning(null);
+    // Stop idle ambient ducking monitor before opening the recorder mic to prevent dual-mic contention on Android
+    liveAudioStudio.stopAmbientDuckingMic();
     try {
       const effectiveAudioSource: RecordingAudioSource = includeMic ? audioSource : 'none';
+      const studioBusStream = liveAudioStudio.ensureAudioBus();
       const handle = await startLiveStudioRecording({
         projectName: project.name,
         mode: recordingMode,
@@ -1309,6 +1476,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         includeMic: effectiveAudioSource !== 'none',
         audioSource: effectiveAudioSource,
         remoteAudioStream: remoteAudioStreamRef.current,
+        extraAudioStream: studioBusStream,
+        noiseReduction: audioState.noiseReduction,
         preferMp4: true,
         getFrameState: () => ({
           currentCanvas: renderedCanvasRef.current,
@@ -1371,6 +1540,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     verticalLayout,
     includeMic,
     audioSource,
+    audioState.noiseReduction,
     cameraSource,
     project.name,
     finishRecording,
@@ -1439,13 +1609,326 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     return () => window.clearInterval(id);
   }, [recording]);
 
-  // Cleanup recorder, webcam, timers & blob URLs on unmount
+  // Subscribe to Live Audio Studio state
+  useEffect(() => liveAudioStudio.subscribe(setAudioState), []);
+
+  // Ambient mic monitor for live auto-ducking ONLY when music plays while NOT recording
+  useEffect(() => {
+    if (audioState.playing && audioState.autoDucking && !recording) {
+      void liveAudioStudio.startAmbientDuckingMic();
+    } else {
+      liveAudioStudio.stopAmbientDuckingMic();
+    }
+  }, [audioState.playing, audioState.autoDucking, recording]);
+
+  // Sync Battery Saver throttling to AI camera engine & native Android screen brightness
+  useEffect(() => {
+    aiCameraEngine.setBatterySaver(batterySaverMode);
+    setNativeBatterySaverMode(batterySaverMode);
+  }, [batterySaverMode]);
+
+  // Refresh external HDMI display status when opening Audience popover
+  useEffect(() => {
+    if (audiencePopoverOpen) {
+      setExternalDisplay(getExternalDisplayStatus());
+    }
+  }, [audiencePopoverOpen]);
+
+  // Sync PDF handout & poll Audience QR Hub snapshot while active
+  useEffect(() => {
+    if (!hubActive) return;
+    setNativeAudienceHandoutHtml(buildPresentationHandoutHtml(project));
+  }, [hubActive, project]);
+
+  useEffect(() => {
+    if (!hubActive) return;
+    const refresh = () => {
+      const snap = getNativeAudienceHubSnapshot();
+      if (snap) setHubSnapshot(snap);
+    };
+    refresh();
+    const id = window.setInterval(refresh, 1500);
+    return () => window.clearInterval(id);
+  }, [hubActive]);
+
+  // Push clean stage frame to HDMI / Wi-Fi /stage (zero overhead when inactive)
+  useEffect(() => {
+    if ((!externalDisplay.active && !hubActive) || !slide) return;
+    const now = performance.now();
+    if (now - lastStagePushAtRef.current < 120) return;
+    lastStagePushAtRef.current = now;
+
+    if (blackout) {
+      pushNativeStageFrame('', true, slide.title || '', index + 1, project.slides.length);
+      return;
+    }
+    const src = renderedCanvasRef.current;
+    if (!src) return;
+    try {
+      const scratch = document.createElement('canvas');
+      scratch.width = 1280;
+      scratch.height = 720;
+      const sctx = scratch.getContext('2d');
+      if (!sctx) return;
+      sctx.drawImage(src, 0, 0, 1280, 720);
+      const b64 = scratch.toDataURL('image/jpeg', 0.78);
+      pushNativeStageFrame(b64, false, slide.title || '', index + 1, project.slides.length);
+    } catch {
+      // skip transient canvas encode errors
+    }
+  }, [
+    externalDisplay.active,
+    hubActive,
+    currentDataUrl,
+    blackout,
+    index,
+    slide,
+    project.slides.length,
+    activePoll,
+    activePinnedQuestion,
+  ]);
+
+  const handleHandsFreeAction = useCallback(
+    (action: HandsFreeAction) => {
+      if (action === 'next') {
+        slideActionsRef.current.goNext();
+        return 'Siguiente';
+      }
+      if (action === 'prev') {
+        slideActionsRef.current.goPrev();
+        return 'Anterior';
+      }
+      if (recording) {
+        slideActionsRef.current.togglePauseRecording();
+      } else {
+        setTimerRunning((v) => !v);
+      }
+      return 'Pausa / Seguir';
+    },
+    [recording]
+  );
+
+  // Camera hand gesture detector
+  useEffect(() => {
+    if (!handGesturesEnabled) {
+      gestureDetectorRef.current?.stop();
+      return;
+    }
+    if (!cameraActive) {
+      void toggleCamera();
+      return;
+    }
+    if (nativeCameraActive) {
+      return;
+    }
+    const detector = gestureDetectorRef.current ?? new CameraHandGestureDetector();
+    gestureDetectorRef.current = detector;
+    detector.start(
+      () => cameraVideoRef.current,
+      (action) => {
+        const label = handleHandsFreeAction(action);
+        setLastGestureLabel(label);
+        showNotice(`✋ Gesto: ${label}`, 'info');
+      },
+      {
+        mirrored: () => liveFrameStateRef.current.facecamConfig.mirror,
+        batterySaver: () => batterySaverMode,
+      }
+    );
+    return () => {
+      detector.stop();
+    };
+  }, [
+    handGesturesEnabled,
+    cameraActive,
+    nativeCameraActive,
+    batterySaverMode,
+    toggleCamera,
+    handleHandsFreeAction,
+    showNotice,
+  ]);
+
+  // Bluetooth / hardware volume / media clicker remote keys
+  useEffect(() => {
+    setNativeHandsFreeKeysEnabled(bluetoothKeysEnabled);
+    if (!bluetoothKeysEnabled) return;
+    return subscribeNativeRemoteKey((action) => {
+      const label = handleHandsFreeAction(action);
+      setLastGestureLabel(`Botón: ${label}`);
+    });
+  }, [bluetoothKeysEnabled, handleHandsFreeAction]);
+
+  const openOnlyPopover = useCallback(
+    (target: 'none' | 'studio' | 'audio' | 'audience' | 'handsfree') => {
+      setStudioPopoverOpen(target === 'studio');
+      setAudioPopoverOpen(target === 'audio');
+      setAudiencePopoverOpen(target === 'audience');
+      setHandsFreePopoverOpen(target === 'handsfree');
+    },
+    []
+  );
+
+  const handleSelectMusicTrack = useCallback(
+    (trackId: MusicTrackId) => {
+      const curr = liveAudioStudio.getState();
+      if (curr.trackId === trackId && curr.playing) {
+        liveAudioStudio.stopMusic();
+      } else {
+        liveAudioStudio.startMusic(trackId);
+      }
+    },
+    []
+  );
+
+  const handleTogglePlayMusic = useCallback(() => {
+    if (liveAudioStudio.getState().playing) {
+      liveAudioStudio.stopMusic();
+    } else {
+      liveAudioStudio.startMusic();
+    }
+  }, []);
+
+  const handleToggleNoiseReduction = useCallback(() => {
+    const next = !liveAudioStudio.getState().noiseReduction;
+    liveAudioStudio.setNoiseReduction(next);
+    activeRecRef.current?.setNoiseReduction?.(next);
+    showNotice(
+      next ? 'Reducción de ruido ambiental activada' : 'Reducción de ruido desactivada',
+      'info'
+    );
+  }, [showNotice]);
+
+  const handlePlaySfx = useCallback((id: SoundEffectId) => {
+    liveAudioStudio.playSfx(id);
+  }, []);
+
+  const handleToggleExternalDisplay = useCallback(() => {
+    if (externalDisplay.active) {
+      stopExternalDisplay();
+      setExternalDisplay(getExternalDisplayStatus());
+      showNotice('Salida externa HDMI detenida', 'info');
+      return;
+    }
+    const res = startExternalDisplay();
+    setExternalDisplay(getExternalDisplayStatus());
+    if (res.ok) {
+      showNotice(
+        `Salida limpia activa en ${res.displayName || 'pantalla externa'}`,
+        'info'
+      );
+    } else if (res.error) {
+      showNotice(res.error, 'warn');
+    }
+  }, [externalDisplay.active, showNotice]);
+
+  const handleToggleAudienceHub = useCallback(() => {
+    if (hubActive) {
+      stopAudienceStageHub();
+      setHubActive(false);
+      setHubSnapshot(null);
+      showNotice('Hub interactivo QR detenido', 'info');
+      return;
+    }
+    const info = startAudienceStageHub();
+    if (!info) {
+      showNotice(
+        'El Hub QR por Wi-Fi corre nativamente en la app Android. En web puedes usar Ventana Público, encuestas locales y Resumen PDF.',
+        'warn'
+      );
+      return;
+    }
+    if (!info.ok) {
+      showNotice(info.error || 'Conecta el teléfono a una red Wi-Fi primero.', 'warn');
+      return;
+    }
+    setNativeAudienceHandoutHtml(buildPresentationHandoutHtml(project));
+    if (localPoll) setNativeAudiencePoll(localPoll);
+    setHubActive(true);
+    setHubSnapshot(getNativeAudienceHubSnapshot());
+    showNotice(`Hub QR listo en http://${info.ip}:${info.port}`, 'info');
+  }, [hubActive, project, localPoll, showNotice]);
+
+  const handleLaunchPoll = useCallback(
+    (question: string, options: string[]) => {
+      const poll = createPollState(question, options);
+      setLocalPoll(poll);
+      setNativeAudiencePoll(poll);
+      if (hubActive) {
+        const snap = getNativeAudienceHubSnapshot();
+        if (snap) setHubSnapshot(snap);
+      }
+      showNotice('Encuesta en vivo activada', 'info');
+    },
+    [hubActive, showNotice]
+  );
+
+  const handleTogglePollShowOnStage = useCallback(() => {
+    const base = hubSnapshot?.poll ?? localPoll;
+    if (!base) return;
+    const updated = { ...base, showOnStage: !base.showOnStage };
+    setLocalPoll(updated);
+    setNativeAudiencePoll(updated);
+    if (hubActive) {
+      const snap = getNativeAudienceHubSnapshot();
+      if (snap) setHubSnapshot(snap);
+    }
+  }, [hubSnapshot?.poll, localPoll, hubActive]);
+
+  const handleTogglePollOpen = useCallback(() => {
+    const base = hubSnapshot?.poll ?? localPoll;
+    if (!base) return;
+    const updated = { ...base, open: !base.open };
+    setLocalPoll(updated);
+    setNativeAudiencePoll(updated);
+    if (hubActive) {
+      const snap = getNativeAudienceHubSnapshot();
+      if (snap) setHubSnapshot(snap);
+    }
+  }, [hubSnapshot?.poll, localPoll, hubActive]);
+
+  const handleClearPoll = useCallback(() => {
+    setLocalPoll(null);
+    setNativeAudiencePoll(null);
+    if (hubActive) {
+      const snap = getNativeAudienceHubSnapshot();
+      if (snap) setHubSnapshot(snap);
+    }
+  }, [hubActive]);
+
+  const handleQuestionAction = useCallback(
+    (id: string, action: 'pin' | 'unpin' | 'answered' | 'delete' | 'clear') => {
+      updateNativeAudienceQuestion(id, action);
+      if (hubActive) {
+        const snap = getNativeAudienceHubSnapshot();
+        if (snap) setHubSnapshot(snap);
+      }
+    },
+    [hubActive]
+  );
+
+  const handleExportHandoutLocal = useCallback(() => {
+    const html = buildPresentationHandoutHtml(project);
+    const safeName = (project.name || 'LuminaSlide').replace(/[^\p{L}\p{N}\-_\s]/gu, '').trim().replace(/\s+/g, '_') || 'LuminaSlide';
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    void saveBlobCrossPlatform(blob, `${safeName}_Resumen.html`, true);
+    showNotice('Resumen PDF listo para guardar o compartir', 'info');
+  }, [project, showNotice]);
+
+  // Cleanup recorder, webcam, audio, audience hub, hands-free & timers on unmount
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
       if (activeRecRef.current) {
         activeRecRef.current.stop().catch(() => {});
       }
+      gestureDetectorRef.current?.stop();
+      liveAudioStudio.stopMusic();
+      liveAudioStudio.stopAmbientDuckingMic();
+      stopAudienceStageHub();
+      stopExternalDisplay();
+      setNativeHandsFreeKeysEnabled(false);
+      setNativeBatterySaverMode(false);
+      aiCameraEngine.setBatterySaver(false);
       remoteHostRef.current?.stop();
       remoteHostRef.current = null;
       cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1467,6 +1950,23 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       if (completedRecording) {
         if (e.key === 'Escape') closeCompletedPreview();
         return;
+      }
+      if (bluetoothKeysEnabled) {
+        if (e.key === 'MediaTrackNext') {
+          e.preventDefault();
+          handleHandsFreeAction('next');
+          return;
+        }
+        if (e.key === 'MediaTrackPrevious') {
+          e.preventDefault();
+          handleHandsFreeAction('prev');
+          return;
+        }
+        if (e.key === 'MediaPlayPause') {
+          e.preventDefault();
+          handleHandsFreeAction('toggle-pause');
+          return;
+        }
       }
       const k = e.key.toLowerCase();
       if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
@@ -1497,8 +1997,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         e.preventDefault();
         cycleCamera();
       } else if (e.key === 'Escape') {
-        if (studioPopoverOpen) {
-          setStudioPopoverOpen(false);
+        if (studioPopoverOpen || audioPopoverOpen || audiencePopoverOpen || handsFreePopoverOpen) {
+          openOnlyPopover('none');
         } else if (!document.fullscreenElement) {
           onClose();
         }
@@ -1514,6 +2014,12 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     project.slides.length,
     completedRecording,
     studioPopoverOpen,
+    audioPopoverOpen,
+    audiencePopoverOpen,
+    handsFreePopoverOpen,
+    bluetoothKeysEnabled,
+    handleHandsFreeAction,
+    openOnlyPopover,
     closeCompletedPreview,
   ]);
 
@@ -1717,7 +2223,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             </button>
             <button
               id="btn-live-studio-panel"
-              onClick={() => setStudioPopoverOpen((v) => !v)}
+              onClick={() => openOnlyPopover(studioPopoverOpen ? 'none' : 'studio')}
               title="Opciones de Grabación (Escena/Pantalla), Micrófono y Filtro Belleza"
               className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
                 studioPopoverOpen
@@ -1729,6 +2235,63 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               <span className="hidden xl:inline">
                 {recordingMode === 'screen' ? 'Pantalla' : 'Estudio'}
               </span>
+            </button>
+          </div>
+
+          {/* v2.6.0 Live Audio, External Stage/Audience QR, and Hands-Free Triggers */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+            <button
+              id="btn-live-audio-studio"
+              type="button"
+              onClick={() => openOnlyPopover(audioPopoverOpen ? 'none' : 'audio')}
+              title="Audio en vivo: Música, auto-ducking, efectos SFX y reducción de ruido"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                audioPopoverOpen
+                  ? 'bg-[#D4A853] text-[#090B0E]'
+                  : audioState.playing
+                    ? 'bg-[#D4A853]/20 text-[#F3CF86]'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Music2 className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Audio</span>
+            </button>
+            <button
+              id="btn-live-audience-hub"
+              type="button"
+              onClick={() => openOnlyPopover(audiencePopoverOpen ? 'none' : 'audience')}
+              title="Salida externa HDMI/Wi-Fi, QR interactivo, encuestas, preguntas y PDF"
+              className={`relative h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                audiencePopoverOpen
+                  ? 'bg-[#38BDF8] text-[#090B0E]'
+                  : hubActive || externalDisplay.active
+                    ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Público</span>
+              {(hubSnapshot?.questions.filter((q) => !q.answered).length ?? 0) > 0 && (
+                <span className="w-4 h-4 rounded-full bg-[#38BDF8] text-[#090B0E] text-[9px] font-bold flex items-center justify-center leading-none">
+                  {Math.min(9, hubSnapshot!.questions.filter((q) => !q.answered).length)}
+                </span>
+              )}
+            </button>
+            <button
+              id="btn-live-handsfree"
+              type="button"
+              onClick={() => openOnlyPopover(handsFreePopoverOpen ? 'none' : 'handsfree')}
+              title="Manos libres: Gestos en cámara, botones Bluetooth, ritmo y ahorro de batería"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                handsFreePopoverOpen
+                  ? 'bg-[#10B981] text-[#051812]'
+                  : handGesturesEnabled || bluetoothKeysEnabled || batterySaverMode
+                    ? 'bg-[#10B981]/20 text-[#6EE7B7]'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Gestos</span>
             </button>
           </div>
 
@@ -1938,6 +2501,60 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         </div>
       </div>
 
+      {/* Slim Visual Slide Pacing Bar */}
+      {showPaceBar && (() => {
+        const deckTarget = project.slides.reduce(
+          (sum, s) => sum + (estimateSlideSeconds(s.script) || defaultSlideTargetSec),
+          0
+        );
+        const slideTarget = estimateSlideSeconds(slide.script) || defaultSlideTargetSec;
+        const pace = computeSlidePaceStatus(slideElapsedSec, slideTarget, elapsedSec, deckTarget);
+        const barColor =
+          pace.status === 'overtime'
+            ? 'bg-red-500'
+            : pace.status === 'warning'
+              ? 'bg-amber-400'
+              : 'bg-[#10B981]';
+        const pillClass =
+          pace.status === 'overtime'
+            ? 'text-red-300 bg-red-500/15 border-red-500/35'
+            : pace.status === 'warning'
+              ? 'text-amber-200 bg-amber-500/15 border-amber-500/35'
+              : 'text-[#6EE7B7] bg-[#10B981]/15 border-[#10B981]/35';
+        return (
+          <div
+            id="slide-pace-bar"
+            className="h-[26px] shrink-0 px-3 bg-[#0C0F15] border-b border-white/[0.06] flex items-center gap-2.5 text-[10px]"
+          >
+            <span className="font-mono tabular-nums text-[#E2E8F0] shrink-0">
+              Lámina: {formatDuration(pace.slideElapsedSec)} / {formatDuration(pace.slideTargetSec)}
+            </span>
+            <div className="flex-1 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-[width] duration-300 ${barColor}`}
+                style={{ width: `${Math.min(100, pace.progressPct)}%` }}
+              />
+            </div>
+            <span className={`px-1.5 py-0.2 rounded-full border font-semibold shrink-0 ${pillClass}`}>
+              {pace.label}
+            </span>
+            <span className="hidden sm:inline font-mono tabular-nums text-[#94A3B8] shrink-0">
+              Total: {formatDuration(pace.deckElapsedSec)} / {formatDuration(pace.deckTargetSec)}
+            </span>
+            {batterySaverMode && (
+              <span className="hidden md:inline px-1.5 rounded bg-[#D4A853]/18 border border-[#D4A853]/35 text-[#F3CF86] font-semibold shrink-0">
+                Ahorro energía
+              </span>
+            )}
+            {handGesturesEnabled && (
+              <span className="hidden md:inline px-1.5 rounded bg-[#10B981]/18 border border-[#10B981]/35 text-[#6EE7B7] font-semibold shrink-0">
+                Gestos ON
+              </span>
+            )}
+          </div>
+        );
+      })()}
+
       {!presenterMode ? (
         <div
           className={`flex-1 relative bg-black flex items-center justify-center overflow-hidden ${
@@ -1968,7 +2585,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 cameraTransform={cameraTransform}
                 onRendered={handleSlideRendered}
               />
-              <StageOverlays stageTool={stageTool} pointer={pointer} strokes={strokes} />
+              <StageOverlays
+                stageTool={stageTool}
+                pointer={pointer}
+                strokes={strokes}
+                poll={activePoll}
+                pinnedQuestion={activePinnedQuestion}
+              />
               <FacecamStageOverlay
                 videoEl={cameraVideoRef.current}
                 config={facecamConfig}
@@ -2031,7 +2654,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     cameraTransform={cameraTransform}
                     onRendered={handleSlideRendered}
                   />
-                  <StageOverlays stageTool={stageTool} pointer={pointer} strokes={strokes} />
+                  <StageOverlays
+                    stageTool={stageTool}
+                    pointer={pointer}
+                    strokes={strokes}
+                    poll={activePoll}
+                    pinnedQuestion={activePinnedQuestion}
+                  />
                   <FacecamStageOverlay
                     videoEl={cameraVideoRef.current}
                     config={facecamConfig}
@@ -2235,6 +2864,70 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onNativeFocus={handleNativeFocus}
         onNativeZoom={handleNativeZoom}
         onSwitchNativeLens={handleSwitchNativeLens}
+      />
+
+      <LiveAudioPopover
+        open={audioPopoverOpen}
+        onClose={() => setAudioPopoverOpen(false)}
+        audioState={audioState}
+        recording={recording}
+        onSelectTrack={handleSelectMusicTrack}
+        onTogglePlayMusic={handleTogglePlayMusic}
+        onChangeVolume={(v) => liveAudioStudio.setMusicVolume(v)}
+        onToggleAutoDucking={() => liveAudioStudio.setAutoDucking(!audioState.autoDucking)}
+        onToggleMonitorLocally={() => liveAudioStudio.setMonitorLocally(!audioState.monitorLocally)}
+        onToggleNoiseReduction={handleToggleNoiseReduction}
+        onPlaySfx={handlePlaySfx}
+      />
+
+      <LiveAudiencePopover
+        open={audiencePopoverOpen}
+        onClose={() => setAudiencePopoverOpen(false)}
+        externalDisplay={externalDisplay}
+        hubSnapshot={
+          hubSnapshot ??
+          (localPoll
+            ? {
+                ok: false,
+                ip: '',
+                port: 0,
+                token: '',
+                stageUrl: '',
+                audienceUrl: '',
+                handoutUrl: '',
+                poll: localPoll,
+                questions: [],
+              }
+            : null)
+        }
+        hubActive={hubActive}
+        onToggleExternalDisplay={handleToggleExternalDisplay}
+        onOpenAudienceWindow={openAudienceWindow}
+        onToggleAudienceHub={handleToggleAudienceHub}
+        onLaunchPoll={handleLaunchPoll}
+        onTogglePollShowOnStage={handleTogglePollShowOnStage}
+        onTogglePollOpen={handleTogglePollOpen}
+        onClearPoll={handleClearPoll}
+        onQuestionAction={handleQuestionAction}
+        onExportHandoutLocal={handleExportHandoutLocal}
+        onNotify={showNotice}
+      />
+
+      <LiveHandsFreePopover
+        open={handsFreePopoverOpen}
+        onClose={() => setHandsFreePopoverOpen(false)}
+        handGesturesEnabled={handGesturesEnabled}
+        onToggleHandGestures={() => setHandGesturesEnabled((v) => !v)}
+        lastGestureLabel={lastGestureLabel}
+        cameraActive={cameraActive}
+        bluetoothKeysEnabled={bluetoothKeysEnabled}
+        onToggleBluetoothKeys={() => setBluetoothKeysEnabled((v) => !v)}
+        batterySaverMode={batterySaverMode}
+        onToggleBatterySaver={() => setBatterySaverMode((v) => !v)}
+        showPaceBar={showPaceBar}
+        onTogglePaceBar={() => setShowPaceBar((v) => !v)}
+        defaultSlideTargetSec={defaultSlideTargetSec}
+        onChangeDefaultSlideTargetSec={setDefaultSlideTargetSec}
       />
 
       {/* Post-Recording Verification, Fast Trim, Gallery Save & Native Share Modal */}
