@@ -4,19 +4,32 @@ import {
   CheckCircle2,
   Flashlight,
   FlipHorizontal2,
+  Focus,
   Loader2,
   QrCode,
   Radio,
   RefreshCw,
+  SlidersHorizontal,
   Smartphone,
+  Sparkles,
   StopCircle,
+  Sun,
   Wifi,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   connectRemoteCameraSender,
+  type RemoteBitratePreset,
+  type RemoteCameraCapabilities,
   type RemoteCameraSenderHandle,
+  type RemoteStreamStats,
+  type SenderBeautyMode,
 } from '../services/remoteCameraRtc';
+import {
+  CAMERA_COLOR_FILTERS,
+  type CameraColorFilterId,
+} from '../utils/cameraBeauty';
 import {
   decodeNativeQrFromJpegBase64,
   setNativeKeepScreenOn,
@@ -32,6 +45,19 @@ interface RemoteCameraSenderViewProps {
 }
 
 type SenderStatus = 'idle' | 'scanning' | 'connecting' | 'connected' | 'error';
+type SenderDrawer = 'none' | 'pro' | 'filters';
+
+const BITRATE_OPTIONS: Array<{ id: RemoteBitratePreset; label: string }> = [
+  { id: 'fluid', label: '3.5M' },
+  { id: 'hd', label: '5.5M' },
+  { id: 'ultra', label: '7.5M' },
+];
+
+const SENDER_BEAUTY_OPTIONS: Array<{ id: SenderBeautyMode; label: string }> = [
+  { id: 'off', label: 'Original' },
+  { id: 'b612-warm', label: 'B612 Cálido' },
+  { id: 'b612-soft', label: 'B612 Suave' },
+];
 
 export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   initialRoom,
@@ -40,10 +66,16 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   const [status, setStatus] = useState<SenderStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [facing, setFacing] = useState<'environment' | 'user'>('environment');
-  const [hd, setHd] = useState(false);
+  const [hd, setHd] = useState(true);
+  const [bitratePreset, setBitratePreset] = useState<RemoteBitratePreset>('ultra');
+  const [senderBeauty, setSenderBeauty] = useState<SenderBeautyMode>('off');
+  const [senderFilter, setSenderFilter] = useState<CameraColorFilterId>('none');
+  const [caps, setCaps] = useState<RemoteCameraCapabilities | null>(null);
+  const [stats, setStats] = useState<RemoteStreamStats | null>(null);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [resLabel, setResLabel] = useState('');
+  const [drawer, setDrawer] = useState<SenderDrawer>('none');
 
   const [ipInput, setIpInput] = useState('');
   const [pinInput, setPinInput] = useState('');
@@ -77,7 +109,12 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     }
     setTorchOn(false);
     setTorchSupported(false);
+    setCaps(null);
+    setStats(null);
+    setDrawer('none');
     setResLabel('');
+    setSenderBeauty('off');
+    setSenderFilter('none');
     setNativeKeepScreenOn(false);
     setStatus('idle');
   }, [stopScanner]);
@@ -95,6 +132,17 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     }
   }, []);
 
+  const syncFromCapabilities = useCallback((next: RemoteCameraCapabilities) => {
+    setCaps(next);
+    setFacing(next.facingMode);
+    setHd(next.hd);
+    setBitratePreset(next.bitratePreset);
+    setTorchSupported(next.torchSupported);
+    setTorchOn(next.torchOn);
+    setSenderBeauty(next.senderBeauty);
+    setSenderFilter(next.senderColorFilter);
+  }, []);
+
   const connectToTarget = useCallback(
     async (target: RemotePairingTarget) => {
       stopScanner();
@@ -109,6 +157,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
           target,
           facingMode: facing,
           hd,
+          bitratePreset,
           onStatusChange: (st, msg) => {
             if (st === 'connected') {
               setStatus('connected');
@@ -123,10 +172,13 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
               setError(msg || 'Error de conexión WebRTC.');
             }
           },
+          onCapabilitiesChange: syncFromCapabilities,
+          onStreamUpdated: attachPreviewStream,
+          onStats: setStats,
         });
         senderHandleRef.current = handle;
         attachPreviewStream(handle.stream);
-        setTorchSupported(handle.supportsTorch());
+        syncFromCapabilities(handle.getCapabilities());
         setStatus('connected');
       } catch (err) {
         setNativeKeepScreenOn(false);
@@ -138,7 +190,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
         );
       }
     },
-    [attachPreviewStream, facing, hd, stopScanner]
+    [attachPreviewStream, bitratePreset, facing, hd, stopScanner, syncFromCapabilities]
   );
 
   const startQrScanner = useCallback(async () => {
@@ -241,11 +293,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     if (!handle) return;
     const next = facing === 'environment' ? 'user' : 'environment';
     try {
-      const nextStream = await handle.switchFacingMode(next);
-      setFacing(next);
-      setTorchOn(false);
-      setTorchSupported(handle.supportsTorch());
-      attachPreviewStream(nextStream);
+      await handle.switchFacingMode(next);
     } catch {
       setError('No se pudo cambiar entre cámara trasera y frontal.');
     }
@@ -254,11 +302,8 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   const handleToggleQuality = async () => {
     const handle = senderHandleRef.current;
     if (!handle) return;
-    const nextHd = !hd;
     try {
-      const nextStream = await handle.setQuality(nextHd);
-      setHd(nextHd);
-      attachPreviewStream(nextStream);
+      await handle.setQuality(!hd);
     } catch {
       setError('No se pudo cambiar la resolución.');
     }
@@ -267,9 +312,25 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   const handleToggleTorch = async () => {
     const handle = senderHandleRef.current;
     if (!handle) return;
-    const next = !torchOn;
-    const ok = await handle.toggleTorch(next);
-    if (ok) setTorchOn(next);
+    await handle.toggleTorch(!torchOn);
+  };
+
+  const handleSelectBitrate = async (preset: RemoteBitratePreset) => {
+    const handle = senderHandleRef.current;
+    if (!handle) return;
+    await handle.setBitratePreset(preset);
+  };
+
+  const handleSelectSenderBeauty = async (mode: SenderBeautyMode) => {
+    const handle = senderHandleRef.current;
+    if (!handle) return;
+    await handle.setSenderBeauty(mode, senderFilter);
+  };
+
+  const handleSelectSenderFilter = async (filterId: CameraColorFilterId) => {
+    const handle = senderHandleRef.current;
+    if (!handle) return;
+    await handle.setSenderBeauty(senderBeauty, filterId);
   };
 
   // Auto-connect when opened via ?remotecam=ROOM URL
@@ -289,12 +350,18 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
 
   const statusBadge =
     status === 'connected'
-      ? { label: 'EN VIVO · Wi-Fi P2P', cls: 'bg-[#10B981]/20 text-[#34D399] border-[#10B981]/45' }
+      ? { label: 'EN VIVO · Pro 1080p', cls: 'bg-[#10B981]/20 text-[#34D399] border-[#10B981]/45' }
       : status === 'connecting'
         ? { label: 'Conectando…', cls: 'bg-[#D4A853]/20 text-[#F3CF86] border-[#D4A853]/45' }
         : status === 'scanning'
           ? { label: 'Escaneando QR', cls: 'bg-[#38BDF8]/20 text-[#7DD3FC] border-[#38BDF8]/45' }
           : { label: 'Desconectado', cls: 'bg-white/5 text-[#94A3B8] border-white/10' };
+
+  const liveResText =
+    stats && stats.width > 0 && stats.height > 0
+      ? `${stats.width}×${stats.height}`
+      : resLabel;
+  const senderFilterActive = senderBeauty !== 'off' || senderFilter !== 'none';
 
   return (
     <div className="fixed inset-0 z-[90] h-[100dvh] bg-[#090B0E] text-[#F1F5F9] flex flex-col select-none">
@@ -306,10 +373,10 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
           </div>
           <div className="min-w-0">
             <h1 className="text-[13px] font-semibold leading-tight truncate">
-              Modo Cámara Remota HD
+              Modo Cámara Remota Pro HD
             </h1>
             <p className="text-[10px] text-[#94A3B8] truncate">
-              Usa este teléfono como cámara inalámbrica para tu tablet u otro teléfono
+              1080p hasta 7.5 Mbps · Exposición, enfoque y B612 en vivo
             </p>
           </div>
         </div>
@@ -347,24 +414,224 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             className={`w-full h-full object-cover ${facing === 'user' ? '-scale-x-100' : ''}`}
           />
 
-          <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-            <span className="px-2.5 py-1 rounded-full bg-black/70 border border-[#10B981]/50 text-[#34D399] text-[10.5px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-md">
+          <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center gap-1.5 pointer-events-none">
+            <span className="px-2.5 py-1 rounded-full bg-black/75 border border-[#10B981]/50 text-[#34D399] text-[10.5px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-md">
               <Radio className="w-3.5 h-3.5 animate-pulse" />
-              EN VIVO{resLabel ? ` · ${resLabel}` : ''} · {facing === 'environment' ? 'Trasera' : 'Frontal'}
+              EN VIVO{liveResText ? ` · ${liveResText}` : ''}
+              {stats && stats.fps > 0 ? ` · ${stats.fps}fps` : ''}
+              {stats && stats.bitrateMbps > 0 ? ` · ${stats.bitrateMbps.toFixed(1)} Mbps` : ''}
+              {' · '}
+              {facing === 'environment' ? 'Trasera' : 'Frontal'}
             </span>
+            {senderFilterActive && (
+              <span className="px-2 py-1 rounded-full bg-[#D4A853]/25 border border-[#D4A853]/55 text-[#F3CF86] text-[10px] font-semibold backdrop-blur-md">
+                {senderBeauty === 'b612-warm'
+                  ? 'B612 Cálido'
+                  : senderBeauty === 'b612-soft'
+                    ? 'B612 Suave'
+                    : CAMERA_COLOR_FILTERS.find((f) => f.id === senderFilter)?.name || 'Filtro'}
+              </span>
+            )}
           </div>
 
-          <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex flex-col gap-3">
+          <div className="absolute inset-x-0 bottom-0 p-3.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex flex-col gap-2.5">
             {error && (
               <div className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 text-[11px] text-center">
                 {error}
               </div>
             )}
-            <div className="grid grid-cols-3 gap-2">
+
+            {/* Toggleable Pro Drawer (EV / Focus / Zoom / Bitrate) */}
+            {drawer === 'pro' && (
+              <div className="rounded-xl bg-[#11141A]/95 border border-white/15 p-3 space-y-2.5 backdrop-blur-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold text-[#F1F5F9]">
+                    Calidad WebRTC Pro
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {BITRATE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void handleSelectBitrate(opt.id)}
+                        className={`h-6 px-2 rounded-md text-[10px] font-semibold border transition ${
+                          bitratePreset === opt.id
+                            ? 'bg-[#10B981]/25 text-[#6EE7B7] border-[#10B981]/60'
+                            : 'bg-[#181C24] text-[#94A3B8] border-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {caps?.exposure.supported && (
+                  <label className="block space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                        <Sun className="w-3 h-3 text-[#D4A853]" />
+                        Exposición (EV)
+                      </span>
+                      <span className="font-mono text-[#D4A853]">
+                        {caps.exposure.value > 0
+                          ? `+${caps.exposure.value.toFixed(1)}`
+                          : caps.exposure.value.toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={caps.exposure.min}
+                      max={caps.exposure.max}
+                      step={caps.exposure.step || 0.25}
+                      value={caps.exposure.value}
+                      onChange={(e) => {
+                        void senderHandleRef.current?.setExposure(Number(e.target.value));
+                      }}
+                      className="w-full accent-[#D4A853] h-1.5"
+                    />
+                  </label>
+                )}
+
+                {caps?.zoom.supported && (
+                  <label className="block space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                        <ZoomIn className="w-3 h-3 text-[#38BDF8]" />
+                        Zoom óptico / digital
+                      </span>
+                      <span className="font-mono text-[#38BDF8]">
+                        {caps.zoom.value.toFixed(1)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={caps.zoom.min}
+                      max={Math.min(caps.zoom.max, 6)}
+                      step={caps.zoom.step || 0.1}
+                      value={Math.min(caps.zoom.value, 6)}
+                      onChange={(e) => {
+                        void senderHandleRef.current?.setZoom(Number(e.target.value));
+                      }}
+                      className="w-full accent-[#38BDF8] h-1.5"
+                    />
+                  </label>
+                )}
+
+                {(caps?.focusModeSupported || caps?.focusDistance.supported) && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 text-[10px] text-[#CBD5E1]">
+                        <Focus className="w-3 h-3 text-[#10B981]" />
+                        Enfoque
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void senderHandleRef.current?.setFocus('continuous')}
+                          className={`h-6 px-2 rounded text-[10px] font-semibold border ${
+                            caps.focusMode === 'continuous'
+                              ? 'bg-[#10B981]/25 text-[#6EE7B7] border-[#10B981]/60'
+                              : 'bg-[#181C24] text-[#94A3B8] border-white/10'
+                          }`}
+                        >
+                          Auto AF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void senderHandleRef.current?.setFocus(
+                              'manual',
+                              caps.focusDistance.value
+                            )
+                          }
+                          className={`h-6 px-2 rounded text-[10px] font-semibold border ${
+                            caps.focusMode === 'manual'
+                              ? 'bg-[#D4A853]/25 text-[#F3CF86] border-[#D4A853]/60'
+                              : 'bg-[#181C24] text-[#94A3B8] border-white/10'
+                          }`}
+                        >
+                          Manual MF
+                        </button>
+                      </div>
+                    </div>
+                    {caps.focusMode === 'manual' && caps.focusDistance.supported && (
+                      <input
+                        type="range"
+                        min={caps.focusDistance.min}
+                        max={caps.focusDistance.max}
+                        step={caps.focusDistance.step || 0.05}
+                        value={caps.focusDistance.value}
+                        onChange={(e) => {
+                          void senderHandleRef.current?.setFocus('manual', Number(e.target.value));
+                        }}
+                        className="w-full accent-[#D4A853] h-1.5"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {caps &&
+                  !caps.exposure.supported &&
+                  !caps.zoom.supported &&
+                  !caps.focusModeSupported &&
+                  !caps.focusDistance.supported && (
+                    <p className="text-[10px] text-[#94A3B8]">
+                      Este lente solo reporta control de bitrate y calidad en el navegador Android.
+                      Puedes ajustar luz y color desde la tablet.
+                    </p>
+                  )}
+              </div>
+            )}
+
+            {/* Toggleable B612 & Modern Color Filters Drawer */}
+            {drawer === 'filters' && (
+              <div className="rounded-xl bg-[#11141A]/95 border border-white/15 p-3 space-y-2.5 backdrop-blur-xl">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SENDER_BEAUTY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void handleSelectSenderBeauty(opt.id)}
+                      className={`h-8 rounded-lg text-[10.5px] font-semibold border transition ${
+                        senderBeauty === opt.id
+                          ? 'bg-[#D4A853]/25 border-[#D4A853]/70 text-[#F3CF86]'
+                          : 'bg-[#181C24] border-white/10 text-[#CBD5E1]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  {CAMERA_COLOR_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => void handleSelectSenderFilter(f.id)}
+                      className={`px-2.5 h-7 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition ${
+                        senderFilter === f.id
+                          ? 'bg-[#D4A853]/22 border-[#D4A853]/70 text-white'
+                          : 'bg-[#181C24] border-white/12 text-[#CBD5E1]'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border border-white/30"
+                        style={{ backgroundColor: f.swatch }}
+                      />
+                      {f.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Compact Control Bar */}
+            <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
                 onClick={handleSwitchCamera}
-                className="h-11 rounded-xl bg-[#181C24]/90 border border-white/15 text-[#F1F5F9] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md"
+                className="h-11 rounded-xl bg-[#181C24]/90 border border-white/15 text-[#F1F5F9] text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md"
               >
                 <FlipHorizontal2 className="w-4 h-4 text-[#D4A853]" />
                 {facing === 'environment' ? 'Frontal' : 'Trasera'}
@@ -373,21 +640,49 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
               <button
                 type="button"
                 onClick={handleToggleQuality}
-                className={`h-11 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md ${
+                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
                   hd
                     ? 'bg-[#D4A853]/25 border-[#D4A853]/70 text-[#F3CF86]'
                     : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
                 }`}
               >
                 <Camera className="w-4 h-4" />
-                {hd ? '1080p HD' : '720p Fluido'}
+                {hd ? '1080p HD' : '720p'}
               </button>
 
-              {torchSupported && facing === 'environment' ? (
+              <button
+                type="button"
+                onClick={() => setDrawer((d) => (d === 'pro' ? 'none' : 'pro'))}
+                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                  drawer === 'pro'
+                    ? 'bg-[#38BDF8]/25 border-[#38BDF8]/70 text-[#BAE6FD]'
+                    : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                Pro EV/AF
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDrawer((d) => (d === 'filters' ? 'none' : 'filters'))}
+                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                  drawer === 'filters' || senderFilterActive
+                    ? 'bg-[#D4A853]/25 border-[#D4A853]/70 text-[#F3CF86]'
+                    : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+                B612
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              {torchSupported && facing === 'environment' && (
                 <button
                   type="button"
                   onClick={handleToggleTorch}
-                  className={`h-11 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md ${
+                  className={`h-10 px-4 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md shrink-0 ${
                     torchOn
                       ? 'bg-amber-400/25 border-amber-300 text-amber-200'
                       : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
@@ -396,28 +691,16 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
                   <Flashlight className="w-4 h-4" />
                   {torchOn ? 'Luz ON' : 'Linterna'}
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={stopStreaming}
-                  className="h-11 rounded-xl bg-red-600/90 hover:bg-red-500 border border-red-400/40 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5"
-                >
-                  <StopCircle className="w-4 h-4" />
-                  Detener
-                </button>
               )}
-            </div>
-
-            {torchSupported && facing === 'environment' && (
               <button
                 type="button"
                 onClick={stopStreaming}
-                className="h-10 w-full rounded-xl bg-red-600/90 hover:bg-red-500 border border-red-400/40 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5"
+                className="flex-1 h-10 rounded-xl bg-red-600/90 hover:bg-red-500 border border-red-400/40 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5"
               >
                 <StopCircle className="w-4 h-4" />
                 Detener transmisión
               </button>
-            )}
+            </div>
           </div>
         </div>
       ) : status === 'scanning' ? (
@@ -464,7 +747,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
                     Transmitir cámara a tu tablet u otro teléfono
                   </h2>
                   <p className="text-[11px] text-[#94A3B8]">
-                    Sin servidores externos · Directo por tu Wi-Fi o Zona Wi-Fi (Hotspot)
+                    WebRTC Pro 1080p hasta 7.5 Mbps · Directo por tu Wi-Fi o Hotspot
                   </p>
                 </div>
               </div>
@@ -479,7 +762,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
                 <div className="py-6 flex flex-col items-center justify-center gap-2.5 text-[#D4A853]">
                   <Loader2 className="w-7 h-7 animate-spin" />
                   <span className="text-[12px] font-medium">
-                    Enlazando cámara trasera por Wi-Fi P2P…
+                    Enlazando cámara trasera 1080p por Wi-Fi P2P…
                   </span>
                 </div>
               ) : (
@@ -555,12 +838,12 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             <div className="rounded-xl bg-[#11141A]/70 border border-white/[0.06] px-4 py-3 text-[11px] text-[#94A3B8] space-y-1">
               <div className="flex items-center gap-1.5 text-[#E2E8F0] font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                Consejo de calidad
+                WebRTC Pro v2.2.0
               </div>
               <p>
-                Por defecto se abre la <strong className="text-[#CBD5E1]">cámara trasera</strong> para
-                mayor nitidez. En la tablet/teléfono principal se aplican Beauty IA, TikTok / B612 Pro,
-                fondos virtuales y grabación 16:9.
+                Abre la <strong className="text-[#CBD5E1]">cámara trasera en 1080p HD</strong> por
+                defecto. Puedes ajustar exposición (EV), enfoque, zoom, linterna y filtros B612
+                desde aquí o a distancia desde tu tablet.
               </p>
               {status === 'error' && (
                 <button

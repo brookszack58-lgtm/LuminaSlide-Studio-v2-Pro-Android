@@ -388,17 +388,25 @@ class AICameraStudioEngine {
       });
       ctx.stroke();
 
-      // 4) Protect Eyebrows & Outer Lips (R=0, G=0, B=0, Alpha=1)
+      // 4) Protect Eyebrows (R=0, G=0, B=0, Alpha=1)
       ctx.globalCompositeOperation = 'source-over';
       ctx.lineJoin = 'round';
       ctx.lineWidth = 1.5;
       ctx.fillStyle = 'rgba(0, 0, 0, 1)';
       ctx.strokeStyle = 'rgba(0, 0, 0, 1)';
-      for (const poly of [LEFT_BROW, RIGHT_BROW, LIPS_OUTER]) {
+      for (const poly of [LEFT_BROW, RIGHT_BROW]) {
         tracePoly(ctx, pts, poly, w, h);
         ctx.fill();
         ctx.stroke();
       }
+
+      // 4b) Protect & tag Outer Lips (R=0, G=0, B=220, Alpha=1 -> disjoint lipZone)
+      ctx.lineWidth = 1.2;
+      ctx.fillStyle = 'rgba(0, 0, 220, 1)';
+      ctx.strokeStyle = 'rgba(0, 0, 220, 1)';
+      tracePoly(ctx, pts, LIPS_OUTER, w, h);
+      ctx.fill();
+      ctx.stroke();
 
       // 5) Protect & tag Eyes & Inner Mouth (R=0, G=225, B=0, Alpha=1 -> enables eyeTeethZone)
       ctx.lineWidth = 1.2;
@@ -468,7 +476,8 @@ class AICameraStudioEngine {
    */
   public processFrame(
     video: HTMLVideoElement,
-    config: FacecamConfig
+    config: FacecamConfig,
+    isRemoteHd = false
   ): HTMLCanvasElement | null {
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
       return null;
@@ -486,8 +495,8 @@ class AICameraStudioEngine {
 
     const profile =
       config.performanceMode === 'auto' && this.autoDowngradedToFluid
-        ? resolveCameraPerformanceProfile('fluid')
-        : resolveCameraPerformanceProfile(config.performanceMode);
+        ? resolveCameraPerformanceProfile('fluid', undefined, isRemoteHd)
+        : resolveCameraPerformanceProfile(config.performanceMode, undefined, isRemoteHd);
 
     if (profile.effectiveMode !== this.effectiveMode) {
       this.effectiveMode = profile.effectiveMode;
@@ -509,7 +518,10 @@ class AICameraStudioEngine {
       config.beauty.underEyeLift > 0 ||
       config.beauty.studioGlow > 0 ||
       config.beauty.matteControl > 0 ||
-      config.beauty.eyeBrighten > 0;
+      config.beauty.eyeBrighten > 0 ||
+      config.beauty.rosyBlush > 0 ||
+      config.beauty.lowLightDenoise > 0 ||
+      config.beauty.colorFilter !== 'none';
     if (beautyActive) {
       this.ensureFaceLandmarkerLoaded();
     }

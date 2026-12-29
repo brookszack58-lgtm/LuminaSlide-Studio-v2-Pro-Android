@@ -60,17 +60,26 @@ import {
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from '../services/aiCameraEngine';
 import {
+  getNativeCameraCapabilities,
   hideNativeCameraRect,
   isNativeCameraAvailable,
+  setNativeCameraExposure,
+  setNativeCameraFocus,
+  setNativeCameraZoom,
   setNativeKeepScreenOn,
   startNativeCamera,
   stopNativeCamera,
+  switchNativeCameraLens,
   syncNativeBeautyConfig,
   syncNativeCameraRect,
+  type NativeCameraHardwareCapabilities,
 } from '../utils/nativeBridge';
 import {
   startRemoteCameraHost,
+  type RemoteCameraCapabilities,
+  type RemoteCameraControlCommand,
   type RemoteCameraHostHandle,
+  type RemoteStreamStats,
 } from '../services/remoteCameraRtc';
 import {
   CameraBeautyPopover,
@@ -168,11 +177,14 @@ const FacecamStageOverlay: React.FC<{
   config: FacecamConfig;
   nativeCameraActive: boolean;
   popoverOpen: boolean;
-}> = ({ videoEl, config, nativeCameraActive, popoverOpen }) => {
+  isRemoteHd?: boolean;
+}> = ({ videoEl, config, nativeCameraActive, popoverOpen, isRemoteHd = false }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const configRef = useRef(config);
   configRef.current = config;
+  const isRemoteHdRef = useRef(isRemoteHd);
+  isRemoteHdRef.current = isRemoteHd;
 
   const rect = useMemo(
     () => computeFacecamRect(CANVAS_WIDTH, CANVAS_HEIGHT, config),
@@ -237,7 +249,7 @@ const FacecamStageOverlay: React.FC<{
       const rad = cfg.shape === 'circle' ? Math.min(w, h) / 2 : Math.round(Math.min(w, h) * 0.12);
       ctx.clearRect(0, 0, w, h);
 
-      const processed = aiCameraEngine.processFrame(videoEl, cfg);
+      const processed = aiCameraEngine.processFrame(videoEl, cfg, isRemoteHdRef.current);
       if (processed) {
         drawProcessedFacecamToContext(
           ctx,
@@ -644,6 +656,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     qrPayload: '',
     qrSvg: '',
   });
+  const [remoteCaps, setRemoteCaps] = useState<RemoteCameraCapabilities | null>(null);
+  const [remoteStats, setRemoteStats] = useState<RemoteStreamStats | null>(null);
+  const [nativeHwCaps, setNativeHwCaps] = useState<NativeCameraHardwareCapabilities | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteHostRef = useRef<RemoteCameraHostHandle | null>(null);
@@ -858,6 +873,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const stopRemoteCameraSession = useCallback(() => {
     remoteHostRef.current?.stop();
     remoteHostRef.current = null;
+    setRemoteCaps(null);
+    setRemoteStats(null);
     setRemoteCamState({ status: 'idle', qrPayload: '', qrSvg: '' });
   }, []);
 
@@ -872,10 +889,48 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     hideNativeCameraRect();
     stopNativeCamera();
     setNativeCameraActive(false);
+    setNativeHwCaps(null);
     setNativeKeepScreenOn(false);
     setCameraActive(false);
     setFacecamConfig((prev) => ({ ...prev, enabled: false }));
   }, [stopRemoteCameraSession]);
+
+  const handleSendRemoteControl = useCallback(
+    (cmd: RemoteCameraControlCommand) => {
+      remoteHostRef.current?.sendControl(cmd);
+    },
+    []
+  );
+
+  const handleNativeExposure = useCallback((ev: number) => {
+    if (setNativeCameraExposure(ev)) {
+      setNativeHwCaps(getNativeCameraCapabilities());
+    }
+  }, []);
+
+  const handleNativeFocus = useCallback((manual: boolean, distance01: number) => {
+    if (setNativeCameraFocus(manual, distance01)) {
+      setNativeHwCaps(getNativeCameraCapabilities());
+    }
+  }, []);
+
+  const handleNativeZoom = useCallback((ratio: number) => {
+    if (setNativeCameraZoom(ratio)) {
+      setNativeHwCaps(getNativeCameraCapabilities());
+    }
+  }, []);
+
+  const handleSwitchNativeLens = useCallback(
+    async (front: boolean) => {
+      const res = await switchNativeCameraLens(front);
+      if (res.ok) {
+        setNativeHwCaps(getNativeCameraCapabilities());
+      } else if (res.error) {
+        showNotice(res.error, 'warn');
+      }
+    },
+    [showNotice]
+  );
 
   const startRemoteCameraSession = useCallback(async () => {
     stopCamera();
@@ -895,10 +950,12 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           setFacecamConfig((prev) => ({ ...prev, enabled: true }));
           setNativeKeepScreenOn(true);
           setRemoteCamState((prev) => ({ ...prev, status: 'connected', error: undefined }));
-          showNotice('Cámara remota del teléfono conectada (Wi-Fi HD)', 'info');
+          showNotice('Cámara remota Pro conectada (Wi-Fi 1080p)', 'info');
         },
         onStatusChange: (status, msg) => {
           if (status === 'disconnected' || status === 'error') {
+            setRemoteCaps(null);
+            setRemoteStats(null);
             setRemoteCamState((prev) => ({
               ...prev,
               status: status === 'error' ? 'error' : 'idle',
@@ -910,6 +967,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             }
           }
         },
+        onRemoteCapabilities: setRemoteCaps,
+        onStats: setRemoteStats,
       });
       remoteHostRef.current = handle;
       setRemoteCamState({
@@ -1010,6 +1069,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           return;
         }
         setNativeCameraActive(true);
+        setNativeHwCaps(getNativeCameraCapabilities());
         setCameraActive(true);
         setFacecamConfig((prev) => ({ ...prev, enabled: true }));
         syncNativeBeautyConfig(facecamConfig, false);
@@ -1059,6 +1119,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           hideNativeCameraRect();
           stopNativeCamera();
           setNativeCameraActive(false);
+          setNativeHwCaps(null);
           await new Promise((r) => window.setTimeout(r, 140));
           if (cancelled) return;
           const ok = await openWebRtcCamera();
@@ -1080,6 +1141,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           if (cancelled) return;
           if (res.ok) {
             setNativeCameraActive(true);
+            setNativeHwCaps(getNativeCameraCapabilities());
             syncNativeBeautyConfig(facecamConfig, false);
           } else {
             setCameraError(res.error || 'No se pudo reactivar CameraX GPU.');
@@ -1669,6 +1731,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 config={facecamConfig}
                 nativeCameraActive={nativeCameraActive}
                 popoverOpen={studioPopoverOpen}
+                isRemoteHd={cameraSource === 'remote'}
               />
             </>
           )}
@@ -1727,11 +1790,12 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                   />
                   <StageOverlays stageTool={stageTool} pointer={pointer} strokes={strokes} />
                   <FacecamStageOverlay
-                videoEl={cameraVideoRef.current}
-                config={facecamConfig}
-                nativeCameraActive={nativeCameraActive}
-                popoverOpen={studioPopoverOpen}
-              />
+                    videoEl={cameraVideoRef.current}
+                    config={facecamConfig}
+                    nativeCameraActive={nativeCameraActive}
+                    popoverOpen={studioPopoverOpen}
+                    isRemoteHd={cameraSource === 'remote'}
+                  />
                 </>
               )}
             </div>
@@ -1901,6 +1965,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onStartRemoteCamera={startRemoteCameraSession}
         onStopRemoteCamera={stopCamera}
         onApplyManualRemoteAnswer={handleApplyManualRemoteAnswer}
+        remoteCaps={remoteCaps}
+        remoteStats={remoteStats}
+        onSendRemoteControl={handleSendRemoteControl}
+        nativeHwCaps={nativeHwCaps}
+        onNativeExposure={handleNativeExposure}
+        onNativeFocus={handleNativeFocus}
+        onNativeZoom={handleNativeZoom}
+        onSwitchNativeLens={handleSwitchNativeLens}
       />
 
       {/* Post-Recording Verification & Download Modal */}

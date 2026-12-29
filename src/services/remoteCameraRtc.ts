@@ -1,4 +1,10 @@
 import {
+  BEAUTY_PRESETS,
+  type CameraBeautySettings,
+  type CameraColorFilterId,
+} from '../utils/cameraBeauty';
+import { WebGLBeautyRenderer } from '../utils/webglBeauty';
+import {
   lanSignalRequest,
   pollWifiSignalingAnswer,
   setWifiSignalingOffer,
@@ -13,6 +19,48 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 export type RemoteHostMode = 'wifi-lan' | 'web-room' | 'manual';
+export type RemoteBitratePreset = 'fluid' | 'hd' | 'ultra';
+export type SenderBeautyMode = 'off' | 'b612-warm' | 'b612-soft';
+
+export interface NumericRangeCapability {
+  supported: boolean;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+}
+
+export interface RemoteCameraCapabilities {
+  facingMode: 'environment' | 'user';
+  hd: boolean;
+  bitratePreset: RemoteBitratePreset;
+  torchSupported: boolean;
+  torchOn: boolean;
+  exposure: NumericRangeCapability;
+  zoom: NumericRangeCapability;
+  focusModeSupported: boolean;
+  focusMode: 'continuous' | 'manual';
+  focusDistance: NumericRangeCapability;
+  senderBeauty: SenderBeautyMode;
+  senderColorFilter: CameraColorFilterId;
+}
+
+export interface RemoteStreamStats {
+  width: number;
+  height: number;
+  fps: number;
+  bitrateMbps: number;
+}
+
+export type RemoteCameraControlCommand =
+  | { type: 'switchFacing'; facing: 'environment' | 'user' }
+  | { type: 'setQuality'; hd: boolean }
+  | { type: 'setBitrate'; preset: RemoteBitratePreset }
+  | { type: 'setTorch'; on: boolean }
+  | { type: 'setExposure'; ev: number }
+  | { type: 'setFocus'; mode: 'continuous' | 'manual'; distance?: number }
+  | { type: 'setZoom'; zoom: number }
+  | { type: 'setSenderBeauty'; mode: SenderBeautyMode; colorFilter?: CameraColorFilterId };
 
 export interface RemoteHostSessionInfo {
   mode: RemoteHostMode;
@@ -28,6 +76,7 @@ export interface RemoteHostSessionInfo {
 export interface RemoteCameraHostHandle {
   info: RemoteHostSessionInfo;
   applyManualAnswerCode: (code: string) => Promise<void>;
+  sendControl: (cmd: RemoteCameraControlCommand) => boolean;
   stop: () => void;
 }
 
@@ -35,11 +84,43 @@ export interface RemoteCameraSenderHandle {
   stream: MediaStream;
   facingMode: 'environment' | 'user';
   hd: boolean;
+  bitratePreset: RemoteBitratePreset;
+  senderBeauty: SenderBeautyMode;
+  senderColorFilter: CameraColorFilterId;
+  getCapabilities: () => RemoteCameraCapabilities;
   switchFacingMode: (facing: 'environment' | 'user') => Promise<MediaStream>;
   setQuality: (hd: boolean) => Promise<MediaStream>;
+  setBitratePreset: (preset: RemoteBitratePreset) => Promise<void>;
+  setExposure: (ev: number) => Promise<boolean>;
+  setFocus: (mode: 'continuous' | 'manual', distance?: number) => Promise<boolean>;
+  setZoom: (zoom: number) => Promise<boolean>;
+  setSenderBeauty: (mode: SenderBeautyMode, colorFilter?: CameraColorFilterId) => Promise<MediaStream>;
   toggleTorch: (on: boolean) => Promise<boolean>;
   supportsTorch: () => boolean;
   stop: () => void;
+}
+
+export function resolveBitrateBps(hd: boolean, preset: RemoteBitratePreset): number {
+  if (preset === 'fluid') return hd ? 3_500_000 : 2_800_000;
+  if (preset === 'hd') return hd ? 5_500_000 : 4_000_000;
+  return hd ? 7_500_000 : 4_800_000;
+}
+
+/**
+ * Reorders codecs putting hardware-friendly H.264 first, then VP9,
+ * while preserving all remaining codecs (RTX/RED/ULPFEC/VP8) in relative order.
+ */
+export function selectPreferredVideoCodecs<T extends { mimeType: string }>(codecs: T[]): T[] {
+  const h264: T[] = [];
+  const vp9: T[] = [];
+  const rest: T[] = [];
+  for (const codec of codecs) {
+    const mime = (codec.mimeType || '').toLowerCase();
+    if (mime === 'video/h264') h264.push(codec);
+    else if (mime === 'video/vp9') vp9.push(codec);
+    else rest.push(codec);
+  }
+  return [...h264, ...vp9, ...rest];
 }
 
 function encodeSdpToken(sdp: string): string {
@@ -115,33 +196,109 @@ async function openSenderCamera(facing: 'environment' | 'user', hd: boolean): Pr
     },
     audio: false,
   };
+  let stream: MediaStream;
   try {
-    return await navigator.mediaDevices.getUserMedia(constraints);
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
   } catch {
-    return navigator.mediaDevices.getUserMedia({
+    stream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     });
   }
+  const track = stream.getVideoTracks()[0];
+  if (track && 'contentHint' in track) {
+    try {
+      track.contentHint = hd ? 'detail' : 'motion';
+    } catch {
+      // ignore unsupported contentHint
+    }
+  }
+  return stream;
 }
 
-async function boostSenderBitrate(sender: RTCRtpSender, hd: boolean): Promise<void> {
+async function boostSenderBitrate(
+  sender: RTCRtpSender,
+  hd: boolean,
+  preset: RemoteBitratePreset
+): Promise<void> {
   try {
     const params = sender.getParameters();
     if (!params.encodings || params.encodings.length === 0) {
       params.encodings = [{}];
     }
-    params.encodings[0].maxBitrate = hd ? 4_000_000 : 2_500_000;
+    params.encodings[0].maxBitrate = resolveBitrateBps(hd, preset);
     params.encodings[0].maxFramerate = 30;
-    await sender.setParameters(params);
+    const withDeg: RTCRtpSendParameters = {
+      ...params,
+      degradationPreference: hd ? 'maintain-resolution' : 'balanced',
+    };
+    try {
+      await sender.setParameters(withDeg);
+    } catch {
+      await sender.setParameters(params);
+    }
   } catch {
     // ignore unsupported bitrate hints
   }
 }
 
+function buildSenderBeautySettings(
+  mode: SenderBeautyMode,
+  colorFilter: CameraColorFilterId
+): CameraBeautySettings {
+  if (mode === 'off') {
+    const orig = BEAUTY_PRESETS.find((p) => p.id === 'original') ?? BEAUTY_PRESETS[0];
+    return {
+      presetId: 'original',
+      ...orig.settings,
+      colorFilter,
+      filterIntensity: colorFilter === 'none' ? 0 : 70,
+    };
+  }
+  if (mode === 'b612-warm') {
+    const warm = BEAUTY_PRESETS.find((p) => p.id === 'b612-warm') ?? BEAUTY_PRESETS[0];
+    return {
+      presetId: warm.id,
+      ...warm.settings,
+      colorFilter: colorFilter === 'none' ? warm.settings.colorFilter : colorFilter,
+    };
+  }
+  const soft = BEAUTY_PRESETS.find((p) => p.id === 'tiktok-b612') ?? BEAUTY_PRESETS[0];
+  return {
+    presetId: soft.id,
+    ...soft.settings,
+    colorFilter: colorFilter === 'none' ? soft.settings.colorFilter : colorFilter,
+  };
+}
+
+interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
+  torch?: boolean;
+  exposureCompensation?: { min?: number; max?: number; step?: number };
+  focusMode?: string[];
+  focusDistance?: { min?: number; max?: number; step?: number };
+  zoom?: { min?: number; max?: number; step?: number };
+}
+
+interface ExtendedTrackSettings extends MediaTrackSettings {
+  exposureCompensation?: number;
+  focusMode?: string;
+  focusDistance?: number;
+  zoom?: number;
+}
+
+function emptyRange(): NumericRangeCapability {
+  return { supported: false, min: 0, max: 0, step: 0.1, value: 0 };
+}
+
+function clampVal(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
 export async function startRemoteCameraHost(callbacks: {
   onStream: (stream: MediaStream) => void;
   onStatusChange?: (status: 'waiting' | 'connected' | 'disconnected' | 'error', msg?: string) => void;
+  onRemoteCapabilities?: (caps: RemoteCameraCapabilities) => void;
+  onStats?: (stats: RemoteStreamStats) => void;
 }): Promise<RemoteCameraHostHandle> {
   if (typeof RTCPeerConnection === 'undefined') {
     throw new Error('Este navegador/dispositivo no soporta WebRTC.');
@@ -149,21 +306,106 @@ export async function startRemoteCameraHost(callbacks: {
 
   let closed = false;
   let pollTimer: number | null = null;
+  let statsTimer: number | null = null;
   let answerApplied = false;
+  let lastBytes = 0;
+  let lastTs = 0;
 
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-  pc.addTransceiver('video', { direction: 'recvonly' });
+  const transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+
+  // Prefer hardware-friendly H.264 / VP9 while preserving RTX/RED/ULPFEC/VP8
+  try {
+    if (
+      typeof RTCRtpReceiver !== 'undefined' &&
+      typeof RTCRtpReceiver.getCapabilities === 'function' &&
+      typeof transceiver.setCodecPreferences === 'function'
+    ) {
+      const caps = RTCRtpReceiver.getCapabilities('video');
+      if (caps?.codecs?.length) {
+        transceiver.setCodecPreferences(selectPreferredVideoCodecs(caps.codecs));
+      }
+    }
+  } catch {
+    // ignore unsupported codec preference hints
+  }
+
+  // Must be created BEFORE createOffer() so SCTP m-line is negotiated cleanly
+  const controlChannel = pc.createDataChannel('cam-control', { ordered: true });
+  controlChannel.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data)) as {
+        kind?: string;
+        capabilities?: RemoteCameraCapabilities;
+      };
+      if (msg.kind === 'state' && msg.capabilities) {
+        callbacks.onRemoteCapabilities?.(msg.capabilities);
+      }
+    } catch {
+      // ignore malformed control payloads
+    }
+  };
+
+  const sendControl = (cmd: RemoteCameraControlCommand): boolean => {
+    if (closed || controlChannel.readyState !== 'open') return false;
+    try {
+      controlChannel.send(JSON.stringify(cmd));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const startStatsPolling = () => {
+    if (statsTimer !== null) return;
+    statsTimer = window.setInterval(() => {
+      if (closed) return;
+      void pc
+        .getStats()
+        .then((report) => {
+          report.forEach((stat) => {
+            if (stat.type === 'inbound-rtp' && (stat as RTCInboundRtpStreamStats).kind === 'video') {
+              const s = stat as RTCInboundRtpStreamStats & {
+                frameWidth?: number;
+                frameHeight?: number;
+                framesPerSecond?: number;
+              };
+              const bytes = Number(s.bytesReceived || 0);
+              const ts = Number(s.timestamp || 0);
+              let bitrateMbps = 0;
+              if (lastTs > 0 && ts > lastTs && bytes >= lastBytes) {
+                const dtSec = (ts - lastTs) / 1000;
+                bitrateMbps = ((bytes - lastBytes) * 8) / dtSec / 1_000_000;
+              }
+              lastBytes = bytes;
+              lastTs = ts;
+              callbacks.onStats?.({
+                width: Math.round(Number(s.frameWidth || 0)),
+                height: Math.round(Number(s.frameHeight || 0)),
+                fps: Math.round(Number(s.framesPerSecond || 0)),
+                bitrateMbps: Math.round(bitrateMbps * 10) / 10,
+              });
+            }
+          });
+        })
+        .catch(() => {
+          // ignore transient stats errors
+        });
+    }, 1500);
+  };
 
   pc.ontrack = (ev) => {
     const stream = ev.streams?.[0] ?? new MediaStream([ev.track]);
     callbacks.onStatusChange?.('connected');
     callbacks.onStream(stream);
+    startStatsPolling();
   };
 
   pc.onconnectionstatechange = () => {
     if (closed) return;
     if (pc.connectionState === 'connected') {
       callbacks.onStatusChange?.('connected');
+      startStatsPolling();
     } else if (
       pc.connectionState === 'disconnected' ||
       pc.connectionState === 'failed' ||
@@ -179,6 +421,15 @@ export async function startRemoteCameraHost(callbacks: {
     if (pollTimer !== null) {
       window.clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (statsTimer !== null) {
+      window.clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    try {
+      controlChannel.close();
+    } catch {
+      // ignore
     }
     try {
       pc.close();
@@ -238,6 +489,7 @@ export async function startRemoteCameraHost(callbacks: {
         pin: lanInfo.pin,
       },
       applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
+      sendControl,
       stop,
     };
   }
@@ -272,6 +524,7 @@ export async function startRemoteCameraHost(callbacks: {
         return {
           info: { mode: 'web-room', qrPayload, qrSvg, room },
           applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
+          sendControl,
           stop,
         };
       }
@@ -292,6 +545,7 @@ export async function startRemoteCameraHost(callbacks: {
       manualOffer,
     },
     applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
+    sendControl,
     stop,
   };
 }
@@ -300,7 +554,11 @@ export async function connectRemoteCameraSender(options: {
   target: RemotePairingTarget;
   facingMode?: 'environment' | 'user';
   hd?: boolean;
+  bitratePreset?: RemoteBitratePreset;
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected' | 'error', msg?: string) => void;
+  onCapabilitiesChange?: (caps: RemoteCameraCapabilities) => void;
+  onStreamUpdated?: (stream: MediaStream) => void;
+  onStats?: (stats: RemoteStreamStats) => void;
 }): Promise<RemoteCameraSenderHandle> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('Este dispositivo no permite acceder a la cámara.');
@@ -310,8 +568,26 @@ export async function connectRemoteCameraSender(options: {
   }
 
   let currentFacing: 'environment' | 'user' = options.facingMode ?? 'environment';
-  let currentHd = Boolean(options.hd);
+  let currentHd = options.hd ?? true;
+  let currentBitratePreset: RemoteBitratePreset = options.bitratePreset ?? 'ultra';
+  let currentTorchOn = false;
+  let currentSenderBeauty: SenderBeautyMode = 'off';
+  let currentSenderFilter: CameraColorFilterId = 'none';
+  let currentFocusMode: 'continuous' | 'manual' = 'continuous';
+  let currentExposureEv = 0;
+  let currentZoom = 1;
+  let currentFocusDistance = 0.5;
   let closed = false;
+  let statsTimer: number | null = null;
+  let lastBytes = 0;
+  let lastTs = 0;
+  let controlChannel: RTCDataChannel | null = null;
+
+  // Sender-side optional B612 + color filter GPU pipeline
+  let beautyRenderer: WebGLBeautyRenderer | null = null;
+  let beautyVideoEl: HTMLVideoElement | null = null;
+  let beautyRafId = 0;
+  let processedStream: MediaStream | null = null;
 
   options.onStatusChange?.('connecting');
 
@@ -349,18 +625,453 @@ export async function connectRemoteCameraSender(options: {
     throw new Error('La señal WebRTC recibida está vacía.');
   }
 
-  // 2) Open sender camera (prefer rear camera for maximum sharpness!)
-  let stream = await openSenderCamera(currentFacing, currentHd);
+  // 2) Open sender camera (prefer rear camera at 1080p Full HD for maximum sharpness)
+  let rawStream = await openSenderCamera(currentFacing, currentHd);
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
-  const videoTrack = stream.getVideoTracks()[0];
-  const sender = pc.addTrack(videoTrack, stream);
-  await boostSenderBitrate(sender, currentHd);
+  const initialTrack = rawStream.getVideoTracks()[0];
+  const sender = pc.addTrack(initialTrack, rawStream);
+  await boostSenderBitrate(sender, currentHd, currentBitratePreset);
+
+  const getRawTrack = () => rawStream.getVideoTracks()[0] ?? null;
+
+  const getCapabilities = (): RemoteCameraCapabilities => {
+    const t = getRawTrack();
+    const caps = (t && typeof t.getCapabilities === 'function'
+      ? t.getCapabilities()
+      : {}) as ExtendedTrackCapabilities;
+    const settings = (t && typeof t.getSettings === 'function'
+      ? t.getSettings()
+      : {}) as ExtendedTrackSettings;
+
+    const exposure: NumericRangeCapability =
+      caps.exposureCompensation &&
+      typeof caps.exposureCompensation.min === 'number' &&
+      typeof caps.exposureCompensation.max === 'number' &&
+      caps.exposureCompensation.max > caps.exposureCompensation.min
+        ? {
+            supported: true,
+            min: caps.exposureCompensation.min,
+            max: caps.exposureCompensation.max,
+            step:
+              typeof caps.exposureCompensation.step === 'number' &&
+              caps.exposureCompensation.step > 0
+                ? caps.exposureCompensation.step
+                : 0.25,
+            value:
+              typeof settings.exposureCompensation === 'number'
+                ? settings.exposureCompensation
+                : currentExposureEv,
+          }
+        : emptyRange();
+
+    const zoom: NumericRangeCapability =
+      caps.zoom &&
+      typeof caps.zoom.min === 'number' &&
+      typeof caps.zoom.max === 'number' &&
+      caps.zoom.max > caps.zoom.min
+        ? {
+            supported: true,
+            min: caps.zoom.min,
+            max: caps.zoom.max,
+            step:
+              typeof caps.zoom.step === 'number' && caps.zoom.step > 0 ? caps.zoom.step : 0.1,
+            value: typeof settings.zoom === 'number' ? settings.zoom : currentZoom,
+          }
+        : emptyRange();
+
+    const focusModes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+    const focusModeSupported = focusModes.includes('manual') || focusModes.includes('continuous');
+
+    const focusDistance: NumericRangeCapability =
+      caps.focusDistance &&
+      typeof caps.focusDistance.min === 'number' &&
+      typeof caps.focusDistance.max === 'number' &&
+      caps.focusDistance.max > caps.focusDistance.min
+        ? {
+            supported: true,
+            min: caps.focusDistance.min,
+            max: caps.focusDistance.max,
+            step:
+              typeof caps.focusDistance.step === 'number' && caps.focusDistance.step > 0
+                ? caps.focusDistance.step
+                : 0.05,
+            value:
+              typeof settings.focusDistance === 'number'
+                ? settings.focusDistance
+                : currentFocusDistance,
+          }
+        : emptyRange();
+
+    return {
+      facingMode: currentFacing,
+      hd: currentHd,
+      bitratePreset: currentBitratePreset,
+      torchSupported: Boolean(caps.torch && currentFacing === 'environment'),
+      torchOn: currentTorchOn,
+      exposure,
+      zoom,
+      focusModeSupported,
+      focusMode: currentFocusMode,
+      focusDistance,
+      senderBeauty: currentSenderBeauty,
+      senderColorFilter: currentSenderFilter,
+    };
+  };
+
+  const pushStateToHostAndUi = () => {
+    const snap = getCapabilities();
+    options.onCapabilitiesChange?.(snap);
+    if (controlChannel && controlChannel.readyState === 'open') {
+      try {
+        controlChannel.send(JSON.stringify({ kind: 'state', capabilities: snap }));
+      } catch {
+        // ignore send errors
+      }
+    }
+  };
+
+  const stopBeautyPipeline = () => {
+    if (beautyRafId) {
+      window.cancelAnimationFrame(beautyRafId);
+      beautyRafId = 0;
+    }
+    if (processedStream) {
+      processedStream.getTracks().forEach((t) => t.stop());
+      processedStream = null;
+    }
+  };
+
+  const ensureHiddenVideo = (): HTMLVideoElement => {
+    if (beautyVideoEl) return beautyVideoEl;
+    const vid = document.createElement('video');
+    vid.autoplay = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.style.position = 'fixed';
+    vid.style.left = '-9999px';
+    vid.style.top = '0';
+    vid.style.width = '2px';
+    vid.style.height = '2px';
+    vid.style.opacity = '0';
+    vid.style.pointerEvents = 'none';
+    document.body.appendChild(vid);
+    beautyVideoEl = vid;
+    return vid;
+  };
+
+  const startOrUpdateBeautyPipeline = async (): Promise<MediaStream> => {
+    const isFilterActive = currentSenderBeauty !== 'off' || currentSenderFilter !== 'none';
+    if (!isFilterActive) {
+      stopBeautyPipeline();
+      if (beautyVideoEl) {
+        beautyVideoEl.srcObject = null;
+      }
+      const rawTrack = getRawTrack();
+      if (rawTrack) {
+        await sender.replaceTrack(rawTrack);
+        await boostSenderBitrate(sender, currentHd, currentBitratePreset);
+      }
+      options.onStreamUpdated?.(rawStream);
+      return rawStream;
+    }
+
+    if (!beautyRenderer) {
+      beautyRenderer = new WebGLBeautyRenderer(currentHd ? 1280 : 960, currentHd ? 720 : 540);
+    }
+    if (!beautyRenderer.isSupported()) {
+      return rawStream;
+    }
+
+    const vid = ensureHiddenVideo();
+    if (vid.srcObject !== rawStream) {
+      vid.srcObject = rawStream;
+      await vid.play().catch(() => {});
+    }
+
+    const renderer = beautyRenderer;
+    if (!beautyRafId) {
+      const loop = () => {
+        if (closed) return;
+        const beauty = buildSenderBeautySettings(currentSenderBeauty, currentSenderFilter);
+        renderer.render({
+          video: vid,
+          mirror: false,
+          maxWidth: currentHd ? 1280 : 960,
+          quality: 0,
+          beauty,
+          faceMaskCanvas: null,
+          hasFaceMask: false,
+          personMaskData: null,
+          personMaskWidth: 0,
+          personMaskHeight: 0,
+          hasPersonMask: false,
+          bgMode: 'none',
+          bgImage: null,
+          bgBlur: 0,
+          edgeSoftness: 50,
+          ambientTint: [0.85, 0.85, 0.85],
+        });
+        beautyRafId = window.requestAnimationFrame(loop);
+      };
+      beautyRafId = window.requestAnimationFrame(loop);
+    }
+
+    if (!processedStream) {
+      const captureFn = (
+        renderer.canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }
+      ).captureStream;
+      if (typeof captureFn !== 'function') {
+        stopBeautyPipeline();
+        return rawStream;
+      }
+      processedStream = captureFn.call(renderer.canvas, 30);
+      const processedTrack = processedStream.getVideoTracks()[0];
+      if (processedTrack) {
+        await sender.replaceTrack(processedTrack);
+        await boostSenderBitrate(sender, currentHd, currentBitratePreset);
+      }
+    }
+
+    options.onStreamUpdated?.(processedStream);
+    return processedStream;
+  };
+
+  const getActiveStream = () => processedStream ?? rawStream;
+
+  const swapStream = async (nextFacing: 'environment' | 'user', nextHd: boolean) => {
+    const nextRaw = await openSenderCamera(nextFacing, nextHd);
+    const oldRaw = rawStream;
+    rawStream = nextRaw;
+    currentFacing = nextFacing;
+    currentHd = nextHd;
+    if (nextFacing === 'user') {
+      currentTorchOn = false;
+    }
+
+    if (currentSenderBeauty !== 'off' || currentSenderFilter !== 'none') {
+      const vid = ensureHiddenVideo();
+      vid.srcObject = nextRaw;
+      await vid.play().catch(() => {});
+      oldRaw.getTracks().forEach((t) => t.stop());
+      await boostSenderBitrate(sender, nextHd, currentBitratePreset);
+      const active = getActiveStream();
+      options.onStreamUpdated?.(active);
+      pushStateToHostAndUi();
+      return active;
+    }
+
+    const nextTrack = nextRaw.getVideoTracks()[0];
+    await sender.replaceTrack(nextTrack);
+    await boostSenderBitrate(sender, nextHd, currentBitratePreset);
+    oldRaw.getTracks().forEach((t) => t.stop());
+    options.onStreamUpdated?.(nextRaw);
+    pushStateToHostAndUi();
+    return nextRaw;
+  };
+
+  const setBitratePreset = async (preset: RemoteBitratePreset) => {
+    currentBitratePreset = preset;
+    await boostSenderBitrate(sender, currentHd, preset);
+    pushStateToHostAndUi();
+  };
+
+  const setExposure = async (ev: number): Promise<boolean> => {
+    const t = getRawTrack();
+    if (!t) return false;
+    const caps = getCapabilities().exposure;
+    if (!caps.supported) return false;
+    const clamped = clampVal(ev, caps.min, caps.max);
+    currentExposureEv = clamped;
+    try {
+      try {
+        await t.applyConstraints({
+          advanced: [
+            {
+              exposureMode: 'continuous',
+              exposureCompensation: clamped,
+            } as MediaTrackConstraintSet,
+          ],
+        });
+      } catch {
+        await t.applyConstraints({
+          advanced: [{ exposureCompensation: clamped } as MediaTrackConstraintSet],
+        });
+      }
+      pushStateToHostAndUi();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const setFocus = async (
+    mode: 'continuous' | 'manual',
+    distance?: number
+  ): Promise<boolean> => {
+    const t = getRawTrack();
+    if (!t) return false;
+    const distCaps = getCapabilities().focusDistance;
+    currentFocusMode = mode;
+    if (typeof distance === 'number' && distCaps.supported) {
+      currentFocusDistance = clampVal(distance, distCaps.min, distCaps.max);
+    }
+    try {
+      const constraint: Record<string, unknown> = { focusMode: mode };
+      if (mode === 'manual' && distCaps.supported) {
+        constraint.focusDistance = currentFocusDistance;
+      }
+      await t.applyConstraints({
+        advanced: [constraint as MediaTrackConstraintSet],
+      });
+      pushStateToHostAndUi();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const setZoom = async (zoom: number): Promise<boolean> => {
+    const t = getRawTrack();
+    if (!t) return false;
+    const caps = getCapabilities().zoom;
+    if (!caps.supported) return false;
+    const clamped = clampVal(zoom, caps.min, caps.max);
+    currentZoom = clamped;
+    try {
+      await t.applyConstraints({
+        advanced: [{ zoom: clamped } as MediaTrackConstraintSet],
+      });
+      pushStateToHostAndUi();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const setSenderBeauty = async (
+    mode: SenderBeautyMode,
+    colorFilter?: CameraColorFilterId
+  ): Promise<MediaStream> => {
+    currentSenderBeauty = mode;
+    if (colorFilter !== undefined) {
+      currentSenderFilter = colorFilter;
+    }
+    const stream = await startOrUpdateBeautyPipeline();
+    pushStateToHostAndUi();
+    return stream;
+  };
+
+  const supportsTorch = (): boolean => getCapabilities().torchSupported;
+
+  const toggleTorch = async (on: boolean): Promise<boolean> => {
+    const t = getRawTrack();
+    if (!t) return false;
+    try {
+      await t.applyConstraints({
+        advanced: [{ torch: on } as MediaTrackConstraintSet],
+      });
+      currentTorchOn = on;
+      pushStateToHostAndUi();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const executeRemoteCommand = (cmd: RemoteCameraControlCommand) => {
+    if (closed) return;
+    switch (cmd.type) {
+      case 'switchFacing':
+        void swapStream(cmd.facing, currentHd).catch(() => {});
+        break;
+      case 'setQuality':
+        void swapStream(currentFacing, Boolean(cmd.hd)).catch(() => {});
+        break;
+      case 'setBitrate':
+        void setBitratePreset(cmd.preset);
+        break;
+      case 'setTorch':
+        void toggleTorch(Boolean(cmd.on));
+        break;
+      case 'setExposure':
+        void setExposure(cmd.ev);
+        break;
+      case 'setFocus':
+        void setFocus(cmd.mode, cmd.distance);
+        break;
+      case 'setZoom':
+        void setZoom(cmd.zoom);
+        break;
+      case 'setSenderBeauty':
+        void setSenderBeauty(cmd.mode, cmd.colorFilter).catch(() => {});
+        break;
+    }
+  };
+
+  pc.ondatachannel = (ev) => {
+    if (ev.channel.label !== 'cam-control') return;
+    controlChannel = ev.channel;
+    ev.channel.onopen = () => {
+      pushStateToHostAndUi();
+    };
+    ev.channel.onmessage = (msgEv) => {
+      try {
+        const cmd = JSON.parse(String(msgEv.data)) as RemoteCameraControlCommand;
+        if (cmd && typeof cmd.type === 'string') {
+          executeRemoteCommand(cmd);
+        }
+      } catch {
+        // ignore invalid remote command
+      }
+    };
+  };
+
+  const startSenderStats = () => {
+    if (statsTimer !== null) return;
+    statsTimer = window.setInterval(() => {
+      if (closed) return;
+      void pc
+        .getStats()
+        .then((report) => {
+          report.forEach((stat) => {
+            if (stat.type === 'outbound-rtp' && (stat as RTCOutboundRtpStreamStats).kind === 'video') {
+              const s = stat as RTCOutboundRtpStreamStats & {
+                frameWidth?: number;
+                frameHeight?: number;
+                framesPerSecond?: number;
+              };
+              const bytes = Number(s.bytesSent || 0);
+              const ts = Number(s.timestamp || 0);
+              let bitrateMbps = 0;
+              if (lastTs > 0 && ts > lastTs && bytes >= lastBytes) {
+                const dtSec = (ts - lastTs) / 1000;
+                bitrateMbps = ((bytes - lastBytes) * 8) / dtSec / 1_000_000;
+              }
+              lastBytes = bytes;
+              lastTs = ts;
+              const rawSettings = getRawTrack()?.getSettings?.();
+              options.onStats?.({
+                width: Math.round(Number(s.frameWidth || rawSettings?.width || 0)),
+                height: Math.round(Number(s.frameHeight || rawSettings?.height || 0)),
+                fps: Math.round(Number(s.framesPerSecond || 0)),
+                bitrateMbps: Math.round(bitrateMbps * 10) / 10,
+              });
+            }
+          });
+        })
+        .catch(() => {
+          // ignore
+        });
+    }, 1500);
+  };
 
   pc.onconnectionstatechange = () => {
     if (closed) return;
     if (pc.connectionState === 'connected') {
       options.onStatusChange?.('connected');
+      pushStateToHostAndUi();
+      startSenderStats();
     } else if (
       pc.connectionState === 'disconnected' ||
       pc.connectionState === 'failed' ||
@@ -376,7 +1087,7 @@ export async function connectRemoteCameraSender(options: {
   await waitForIceGathering(pc, 2200);
   const answerSdp = pc.localDescription?.sdp;
   if (!answerSdp) {
-    stream.getTracks().forEach((t) => t.stop());
+    rawStream.getTracks().forEach((t) => t.stop());
     pc.close();
     throw new Error('No se pudo crear la respuesta WebRTC.');
   }
@@ -392,7 +1103,7 @@ export async function connectRemoteCameraSender(options: {
       JSON.stringify({ sdp: answerSdp })
     );
     if (!postRes.ok) {
-      stream.getTracks().forEach((t) => t.stop());
+      rawStream.getTracks().forEach((t) => t.stop());
       pc.close();
       throw new Error('No se pudo enviar la respuesta WebRTC por Wi-Fi.');
     }
@@ -404,47 +1115,17 @@ export async function connectRemoteCameraSender(options: {
       body: JSON.stringify({ sdp: answerSdp }),
     });
     if (!postRes.ok) {
-      stream.getTracks().forEach((t) => t.stop());
+      rawStream.getTracks().forEach((t) => t.stop());
       pc.close();
       throw new Error('No se pudo registrar la respuesta WebRTC.');
     }
   }
 
-  const swapStream = async (nextFacing: 'environment' | 'user', nextHd: boolean) => {
-    const nextStream = await openSenderCamera(nextFacing, nextHd);
-    const nextTrack = nextStream.getVideoTracks()[0];
-    await sender.replaceTrack(nextTrack);
-    await boostSenderBitrate(sender, nextHd);
-    stream.getTracks().forEach((t) => t.stop());
-    stream = nextStream;
-    currentFacing = nextFacing;
-    currentHd = nextHd;
-    return nextStream;
-  };
-
-  const supportsTorch = (): boolean => {
-    const t = stream.getVideoTracks()[0];
-    if (!t || typeof t.getCapabilities !== 'function') return false;
-    const caps = t.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
-    return Boolean(caps?.torch);
-  };
-
-  const toggleTorch = async (on: boolean): Promise<boolean> => {
-    const t = stream.getVideoTracks()[0];
-    if (!t) return false;
-    try {
-      await t.applyConstraints({
-        advanced: [{ torch: on } as MediaTrackConstraintSet],
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  startSenderStats();
 
   return {
     get stream() {
-      return stream;
+      return getActiveStream();
     },
     get facingMode() {
       return currentFacing;
@@ -452,14 +1133,46 @@ export async function connectRemoteCameraSender(options: {
     get hd() {
       return currentHd;
     },
+    get bitratePreset() {
+      return currentBitratePreset;
+    },
+    get senderBeauty() {
+      return currentSenderBeauty;
+    },
+    get senderColorFilter() {
+      return currentSenderFilter;
+    },
+    getCapabilities,
     switchFacingMode: (facing) => swapStream(facing, currentHd),
     setQuality: (hd) => swapStream(currentFacing, hd),
+    setBitratePreset,
+    setExposure,
+    setFocus,
+    setZoom,
+    setSenderBeauty,
     toggleTorch,
     supportsTorch,
     stop: () => {
       if (closed) return;
       closed = true;
-      stream.getTracks().forEach((t) => t.stop());
+      if (statsTimer !== null) {
+        window.clearInterval(statsTimer);
+        statsTimer = null;
+      }
+      stopBeautyPipeline();
+      beautyRenderer?.dispose();
+      beautyRenderer = null;
+      if (beautyVideoEl) {
+        beautyVideoEl.srcObject = null;
+        beautyVideoEl.remove();
+        beautyVideoEl = null;
+      }
+      rawStream.getTracks().forEach((t) => t.stop());
+      try {
+        controlChannel?.close();
+      } catch {
+        // ignore
+      }
       try {
         pc.close();
       } catch {

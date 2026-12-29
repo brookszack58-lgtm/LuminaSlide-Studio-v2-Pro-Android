@@ -49,7 +49,7 @@ class LuminaNativeBridge(
     fun isNativeCameraSupported(): Boolean = true
 
     @JavascriptInterface
-    fun getEngineInfo(): String = "CameraX 1.3.4 + OpenGL ES 2.0 GPU"
+    fun getEngineInfo(): String = "CameraX 1.3.4 + Camera2 Pro + OpenGL ES 2.0"
 
     @JavascriptInterface
     fun startNativeCamera(fluid: Boolean) {
@@ -74,6 +74,41 @@ class LuminaNativeBridge(
     @JavascriptInterface
     fun updateBeautyConfig(configJson: String) {
         cameraController.updateBeauty(BeautyParams.fromJson(configJson))
+    }
+
+    @JavascriptInterface
+    fun getNativeCameraCapabilities(): String {
+        return cameraController.getHardwareCapabilitiesJson()
+    }
+
+    @JavascriptInterface
+    fun setNativeCameraExposure(ev: Float): Boolean {
+        return cameraController.setExposureEv(ev)
+    }
+
+    @JavascriptInterface
+    fun setNativeCameraFocus(manual: Boolean, distance01: Float): Boolean {
+        return cameraController.setFocus(manual, distance01)
+    }
+
+    @JavascriptInterface
+    fun setNativeCameraZoom(ratio: Float): Boolean {
+        return cameraController.setZoomRatio(ratio)
+    }
+
+    @JavascriptInterface
+    fun switchNativeCameraLens(front: Boolean) {
+        activity.runOnUiThread {
+            ensureCameraPermission { granted ->
+                if (!granted) {
+                    emitCameraEvent(false, "Permiso de cámara denegado en Android.")
+                    return@ensureCameraPermission
+                }
+                cameraController.switchLens(front) { active, error ->
+                    emitCameraEvent(active, error)
+                }
+            }
+        }
     }
 
     @JavascriptInterface

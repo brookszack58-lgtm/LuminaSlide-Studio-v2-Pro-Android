@@ -1,10 +1,91 @@
 export type BeautyPresetId =
   | 'editorial-pro'
   | 'tiktok-b612'
+  | 'b612-warm'
   | 'natural-hombre'
   | 'piel-uniforme'
   | 'estudio-matte'
   | 'original';
+
+export type CameraColorFilterId =
+  | 'none'
+  | 'b612-peach'
+  | 'b612-cream'
+  | 'golden-hour'
+  | 'nordic-clean'
+  | 'cinema-teal'
+  | 'vivid-pop'
+  | 'mono-editorial';
+
+export const CAMERA_COLOR_FILTERS: Array<{
+  id: CameraColorFilterId;
+  index: number;
+  name: string;
+  subtitle: string;
+  swatch: string;
+}> = [
+  {
+    id: 'none',
+    index: 0,
+    name: 'Original',
+    subtitle: 'Color real de la cámara',
+    swatch: '#94A3B8',
+  },
+  {
+    id: 'b612-peach',
+    index: 1,
+    name: 'Durazno B612',
+    subtitle: 'Piel luminosa rosada y sombras suaves',
+    swatch: '#F4A6A0',
+  },
+  {
+    id: 'b612-cream',
+    index: 2,
+    name: 'Crema Suave',
+    subtitle: 'Tono aireado limpio tipo estudio',
+    swatch: '#F1DEC9',
+  },
+  {
+    id: 'golden-hour',
+    index: 3,
+    name: 'Hora Dorada',
+    subtitle: 'Calidez solar moderna y tono miel',
+    swatch: '#EAB354',
+  },
+  {
+    id: 'nordic-clean',
+    index: 4,
+    name: 'Aire Limpio',
+    subtitle: 'Blancos puros y claridad moderna',
+    swatch: '#BAE6FD',
+  },
+  {
+    id: 'cinema-teal',
+    index: 5,
+    name: 'Cine Moderno',
+    subtitle: 'Sombras profundas con piel natural',
+    swatch: '#2DD4BF',
+  },
+  {
+    id: 'vivid-pop',
+    index: 6,
+    name: 'Vibrante HD',
+    subtitle: 'Color vivo tipo cámara mirrorless',
+    swatch: '#A78BFA',
+  },
+  {
+    id: 'mono-editorial',
+    index: 7,
+    name: 'Blanco y Negro',
+    subtitle: 'Monocromático editorial de alto rango',
+    swatch: '#E2E8F0',
+  },
+];
+
+export function getColorFilterIndex(id: CameraColorFilterId | undefined): number {
+  const match = CAMERA_COLOR_FILTERS.find((f) => f.id === id);
+  return match ? match.index : 0;
+}
 
 export type CameraEnginePreference = 'native' | 'webgl';
 
@@ -60,12 +141,20 @@ export interface CameraBeautySettings {
   eyeBrighten: number;
   /** 0..100 frequency-separation micro-texture preservation so smoothed skin looks real/DSLR */
   skinTextureKeep: number;
+  /** 0..100 subtle B612 healthy rosy cheek & natural lip glow */
+  rosyBlush: number;
+  /** 0..100 luma-preserving chroma noise reduction for low-light rooms */
+  lowLightDenoise: number;
   /** -20..30 subtle studio key-light brightness */
   brightness: number;
   /** -15..25 warm natural studio complexion balance */
   warmth: number;
   /** 0..100 selective micro-sharpening for eyes, eyebrows, hair & beard */
   definition: number;
+  /** Modern color grading filter */
+  colorFilter: CameraColorFilterId;
+  /** 0..100 intensity for the selected modern color filter */
+  filterIntensity: number;
 }
 
 export interface FacecamConfig {
@@ -99,9 +188,13 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 56,
       eyeBrighten: 46,
       skinTextureKeep: 42,
+      rosyBlush: 16,
+      lowLightDenoise: 48,
       brightness: 6,
       warmth: 7,
       definition: 70,
+      colorFilter: 'none',
+      filterIntensity: 70,
     },
   },
   {
@@ -116,9 +209,34 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 58,
       eyeBrighten: 68,
       skinTextureKeep: 28,
+      rosyBlush: 46,
+      lowLightDenoise: 62,
       brightness: 12,
       warmth: 8,
       definition: 74,
+      colorFilter: 'b612-peach',
+      filterIntensity: 62,
+    },
+  },
+  {
+    id: 'b612-warm',
+    name: 'B612 Cálido',
+    subtitle: 'Suavizado porcelana, rubor suave y tono cálido B612',
+    settings: {
+      smoothness: 84,
+      blemishReduce: 82,
+      underEyeLift: 74,
+      studioGlow: 56,
+      matteControl: 52,
+      eyeBrighten: 58,
+      skinTextureKeep: 32,
+      rosyBlush: 42,
+      lowLightDenoise: 58,
+      brightness: 10,
+      warmth: 13,
+      definition: 68,
+      colorFilter: 'golden-hour',
+      filterIntensity: 54,
     },
   },
   {
@@ -133,9 +251,13 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 72,
       eyeBrighten: 32,
       skinTextureKeep: 62,
+      rosyBlush: 8,
+      lowLightDenoise: 46,
       brightness: 5,
       warmth: 5,
       definition: 76,
+      colorFilter: 'none',
+      filterIntensity: 65,
     },
   },
   {
@@ -150,9 +272,13 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 64,
       eyeBrighten: 48,
       skinTextureKeep: 30,
+      rosyBlush: 22,
+      lowLightDenoise: 58,
       brightness: 8,
       warmth: 6,
       definition: 64,
+      colorFilter: 'b612-cream',
+      filterIntensity: 38,
     },
   },
   {
@@ -167,9 +293,13 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 68,
       eyeBrighten: 28,
       skinTextureKeep: 74,
+      rosyBlush: 10,
+      lowLightDenoise: 42,
       brightness: 4,
       warmth: 3,
       definition: 68,
+      colorFilter: 'nordic-clean',
+      filterIntensity: 35,
     },
   },
   {
@@ -184,9 +314,13 @@ export const BEAUTY_PRESETS: Array<{
       matteControl: 0,
       eyeBrighten: 0,
       skinTextureKeep: 100,
+      rosyBlush: 0,
+      lowLightDenoise: 0,
       brightness: 0,
       warmth: 0,
       definition: 0,
+      colorFilter: 'none',
+      filterIntensity: 0,
     },
   },
 ];
@@ -225,14 +359,15 @@ export function detectConstrainedDevice(): boolean {
 
 export function resolveCameraPerformanceProfile(
   mode: CameraPerformanceMode,
-  constrainedHint?: boolean
+  constrainedHint?: boolean,
+  isRemoteHd = false
 ): CameraPerformanceProfile {
   const useFluid =
     mode === 'fluid' || (mode === 'auto' && (constrainedHint ?? detectConstrainedDevice()));
   if (useFluid) {
     return {
       effectiveMode: 'fluid',
-      maxWidth: 480,
+      maxWidth: isRemoteHd ? 640 : 480,
       frameIntervalMs: 30,
       faceDetectIntervalMs: 80,
       segmentIntervalMs: 55,
@@ -241,7 +376,7 @@ export function resolveCameraPerformanceProfile(
   }
   return {
     effectiveMode: 'ultra',
-    maxWidth: 720,
+    maxWidth: isRemoteHd ? 960 : 720,
     frameIntervalMs: 26,
     faceDetectIntervalMs: 50,
     segmentIntervalMs: 36,

@@ -4,7 +4,9 @@ import {
   CameraOff,
   Circle,
   Eye,
+  Flashlight,
   FlipHorizontal2,
+  Focus,
   Image as ImageIcon,
   Layers,
   Mic,
@@ -13,14 +15,18 @@ import {
   Presentation,
   QrCode,
   RefreshCw,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Sun,
   Upload,
   UserRound,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   BEAUTY_PRESETS,
+  CAMERA_COLOR_FILTERS,
   createBeautyScratchBuffers,
   drawBeautifiedCameraFrame,
   drawProcessedFacecamToContext,
@@ -39,7 +45,15 @@ import {
   isNativeCameraAvailable,
   syncNativeBeautyConfig,
   syncNativeCameraRect,
+  type NativeCameraHardwareCapabilities,
 } from '../utils/nativeBridge';
+import type {
+  RemoteBitratePreset,
+  RemoteCameraCapabilities,
+  RemoteCameraControlCommand,
+  RemoteStreamStats,
+  SenderBeautyMode,
+} from '../services/remoteCameraRtc';
 import { STUDIO_BACKGROUNDS } from '../data/studioBackgrounds';
 import { aiCameraEngine, type AICameraStatusSnapshot } from '../services/aiCameraEngine';
 import type { RecordingSourceMode } from '../services/videoRecorder';
@@ -70,6 +84,18 @@ const ENGINE_OPTIONS: Array<{ id: CameraEnginePreference; label: string }> = [
   { id: 'webgl', label: 'WebGL IA (Fondos)' },
 ];
 
+const REMOTE_BITRATE_OPTIONS: Array<{ id: RemoteBitratePreset; label: string }> = [
+  { id: 'fluid', label: 'Fluido 3.5M' },
+  { id: 'hd', label: 'HD 5.5M' },
+  { id: 'ultra', label: 'Ultra 7.5M' },
+];
+
+const REMOTE_BEAUTY_OPTIONS: Array<{ id: SenderBeautyMode; label: string }> = [
+  { id: 'off', label: 'Off' },
+  { id: 'b612-warm', label: 'Cálido' },
+  { id: 'b612-soft', label: 'Suave' },
+];
+
 interface CameraBeautyPopoverProps {
   open: boolean;
   onClose: () => void;
@@ -95,6 +121,14 @@ interface CameraBeautyPopoverProps {
   onStartRemoteCamera?: () => void;
   onStopRemoteCamera?: () => void;
   onApplyManualRemoteAnswer?: (code: string) => void;
+  remoteCaps?: RemoteCameraCapabilities | null;
+  remoteStats?: RemoteStreamStats | null;
+  onSendRemoteControl?: (cmd: RemoteCameraControlCommand) => void;
+  nativeHwCaps?: NativeCameraHardwareCapabilities | null;
+  onNativeExposure?: (ev: number) => void;
+  onNativeFocus?: (manual: boolean, distance01: number) => void;
+  onNativeZoom?: (ratio: number) => void;
+  onSwitchNativeLens?: (front: boolean) => void;
 }
 
 const SHAPE_OPTIONS: Array<{ id: FacecamShape; label: string }> = [
@@ -135,6 +169,14 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   onStartRemoteCamera,
   onStopRemoteCamera,
   onApplyManualRemoteAnswer,
+  remoteCaps = null,
+  remoteStats = null,
+  onSendRemoteControl,
+  nativeHwCaps = null,
+  onNativeExposure,
+  onNativeFocus,
+  onNativeZoom,
+  onSwitchNativeLens,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('beauty');
   const [compareSplit, setCompareSplit] = useState(false);
@@ -149,6 +191,8 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   facecamConfigRef.current = facecamConfig;
   const compareSplitRef = useRef(compareSplit);
   compareSplitRef.current = compareSplit;
+  const isRemoteHdRef = useRef(cameraSource === 'remote');
+  isRemoteHdRef.current = cameraSource === 'remote';
 
   const nativeCapable = isNativeCameraAvailable();
 
@@ -226,7 +270,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
-      const processed = aiCameraEngine.processFrame(cameraVideoEl, cfg);
+      const processed = aiCameraEngine.processFrame(cameraVideoEl, cfg, isRemoteHdRef.current);
       if (processed) {
         drawProcessedFacecamToContext(
           ctx,
@@ -641,9 +685,25 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                   <div className="absolute top-2 left-2 flex flex-wrap gap-1">
                     {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (
                       <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#10B981]/25 text-[#6EE7B7] border border-[#10B981]/50 backdrop-blur-sm">
-                        Teléfono remoto · Wi-Fi HD
+                        {remoteStats && remoteStats.width > 0
+                          ? `Remota · ${remoteStats.width}×${remoteStats.height}${
+                              remoteStats.fps > 0 ? ` · ${remoteStats.fps}fps` : ''
+                            }${
+                              remoteStats.bitrateMbps > 0
+                                ? ` · ${remoteStats.bitrateMbps.toFixed(1)} Mbps`
+                                : ''
+                            }`
+                          : 'Teléfono remoto · Wi-Fi Pro'}
                       </span>
                     )}
+                    {cameraSource === 'remote' &&
+                      remoteCaps &&
+                      (remoteCaps.senderBeauty !== 'off' ||
+                        remoteCaps.senderColorFilter !== 'none') && (
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#D4A853]/25 text-[#F3CF86] border border-[#D4A853]/55 backdrop-blur-sm">
+                          B612 en emisor
+                        </span>
+                      )}
                     <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 backdrop-blur-sm">
                       {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
                     </span>
@@ -847,6 +907,407 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
               })}
             </div>
 
+            {/* Modern Color Filters (B612 / Editorial — no Cyberpunk/Retro) */}
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[#F1F5F9]">
+                  Filtros de color modernos (B612)
+                </span>
+                <span className="text-[9.5px] text-[#D4A853] font-medium">
+                  {CAMERA_COLOR_FILTERS.find((f) => f.id === beauty.colorFilter)?.name || 'Original'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {CAMERA_COLOR_FILTERS.map((flt) => {
+                  const active = beauty.colorFilter === flt.id;
+                  return (
+                    <button
+                      key={flt.id}
+                      id={`btn-color-filter-${flt.id}`}
+                      type="button"
+                      onClick={() => updateBeauty({ colorFilter: flt.id })}
+                      className={`px-2 py-1.5 rounded-lg border text-left transition flex items-center gap-2 ${
+                        active
+                          ? 'bg-[#D4A853]/18 border-[#D4A853]/70 text-white'
+                          : 'bg-[#10141C] border-white/[0.07] text-[#CBD5E1] hover:border-white/20'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white/25 shrink-0"
+                        style={{ backgroundColor: flt.swatch }}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[10.5px] font-semibold leading-tight truncate">
+                          {flt.name}
+                        </div>
+                        <div className="text-[8.5px] text-[#94A3B8] truncate">{flt.subtitle}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {beauty.colorFilter !== 'none' && (
+                <SliderRow
+                  label="Intensidad del filtro"
+                  valueLabel={`${beauty.filterIntensity}%`}
+                  min={0}
+                  max={100}
+                  value={beauty.filterIntensity}
+                  onChange={(v) => updateBeauty({ filterIntensity: v })}
+                />
+              )}
+            </div>
+
+            {/* Pro Hardware Controls: Remote Phone (via RTCDataChannel) or Native CameraX */}
+            {cameraSource === 'remote' &&
+              cameraActive &&
+              remoteCaps &&
+              onSendRemoteControl && (
+                <div className="rounded-xl bg-[#181C24] border border-[#10B981]/35 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6EE7B7]">
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      Control Pro remoto (en vivo)
+                    </span>
+                    {remoteStats && remoteStats.width > 0 && (
+                      <span className="text-[9.5px] font-mono text-[#94A3B8]">
+                        {remoteStats.width}×{remoteStats.height} · {remoteStats.bitrateMbps.toFixed(1)}M
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSendRemoteControl({
+                          type: 'switchFacing',
+                          facing: remoteCaps.facingMode === 'environment' ? 'user' : 'environment',
+                        })
+                      }
+                      className="h-7 rounded-lg bg-[#10141C] border border-white/12 text-[10px] font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1"
+                    >
+                      <FlipHorizontal2 className="w-3 h-3 text-[#D4A853]" />
+                      {remoteCaps.facingMode === 'environment' ? 'Frontal' : 'Trasera'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSendRemoteControl({ type: 'setQuality', hd: !remoteCaps.hd })
+                      }
+                      className={`h-7 rounded-lg border text-[10px] font-semibold ${
+                        remoteCaps.hd
+                          ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#F3CF86]'
+                          : 'bg-[#10141C] border-white/12 text-[#CBD5E1]'
+                      }`}
+                    >
+                      {remoteCaps.hd ? '1080p HD' : '720p'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!remoteCaps.torchSupported}
+                      onClick={() =>
+                        onSendRemoteControl({ type: 'setTorch', on: !remoteCaps.torchOn })
+                      }
+                      className={`h-7 rounded-lg border text-[10px] font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-40 ${
+                        remoteCaps.torchOn
+                          ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                          : 'bg-[#10141C] border-white/12 text-[#CBD5E1]'
+                      }`}
+                    >
+                      <Flashlight className="w-3 h-3" />
+                      {remoteCaps.torchOn ? 'Luz ON' : 'Linterna'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="text-[9.5px] text-[#94A3B8]">Bitrate WebRTC Pro</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {REMOTE_BITRATE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onSendRemoteControl({ type: 'setBitrate', preset: opt.id })
+                          }
+                          className={`h-6 rounded-md text-[9.5px] font-semibold border ${
+                            remoteCaps.bitratePreset === opt.id
+                              ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7]'
+                              : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="text-[9.5px] text-[#94A3B8]">
+                      B612 en teléfono emisor
+                    </span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {REMOTE_BEAUTY_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onSendRemoteControl({
+                              type: 'setSenderBeauty',
+                              mode: opt.id,
+                              colorFilter:
+                                opt.id === 'off' ? 'none' : beauty.colorFilter,
+                            })
+                          }
+                          className={`h-6 rounded-md text-[9.5px] font-semibold border ${
+                            remoteCaps.senderBeauty === opt.id
+                              ? 'bg-[#D4A853]/22 border-[#D4A853]/60 text-[#F3CF86]'
+                              : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {remoteCaps.exposure.supported && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                          <Sun className="w-3 h-3 text-[#D4A853]" />
+                          Exposición remota (EV)
+                        </span>
+                        <span className="font-mono text-[#D4A853]">
+                          {remoteCaps.exposure.value > 0
+                            ? `+${remoteCaps.exposure.value.toFixed(1)}`
+                            : remoteCaps.exposure.value.toFixed(1)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={remoteCaps.exposure.min}
+                        max={remoteCaps.exposure.max}
+                        step={remoteCaps.exposure.step || 0.25}
+                        value={remoteCaps.exposure.value}
+                        onChange={(e) =>
+                          onSendRemoteControl({
+                            type: 'setExposure',
+                            ev: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#D4A853] h-1.5"
+                      />
+                    </div>
+                  )}
+
+                  {remoteCaps.zoom.supported && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                          <ZoomIn className="w-3 h-3 text-[#38BDF8]" />
+                          Zoom remoto
+                        </span>
+                        <span className="font-mono text-[#38BDF8]">
+                          {remoteCaps.zoom.value.toFixed(1)}×
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={remoteCaps.zoom.min}
+                        max={Math.min(remoteCaps.zoom.max, 6)}
+                        step={remoteCaps.zoom.step || 0.1}
+                        value={Math.min(remoteCaps.zoom.value, 6)}
+                        onChange={(e) =>
+                          onSendRemoteControl({
+                            type: 'setZoom',
+                            zoom: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#38BDF8] h-1.5"
+                      />
+                    </div>
+                  )}
+
+                  {(remoteCaps.focusModeSupported || remoteCaps.focusDistance.supported) && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-[10px] text-[#CBD5E1]">
+                          <Focus className="w-3 h-3 text-[#10B981]" />
+                          Enfoque remoto
+                        </span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendRemoteControl({ type: 'setFocus', mode: 'continuous' })
+                            }
+                            className={`h-6 px-2 rounded text-[9.5px] font-semibold border ${
+                              remoteCaps.focusMode === 'continuous'
+                                ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7]'
+                                : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                            }`}
+                          >
+                            Auto AF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendRemoteControl({
+                                type: 'setFocus',
+                                mode: 'manual',
+                                distance: remoteCaps.focusDistance.value,
+                              })
+                            }
+                            className={`h-6 px-2 rounded text-[9.5px] font-semibold border ${
+                              remoteCaps.focusMode === 'manual'
+                                ? 'bg-[#D4A853]/22 border-[#D4A853]/60 text-[#F3CF86]'
+                                : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                            }`}
+                          >
+                            Manual MF
+                          </button>
+                        </div>
+                      </div>
+                      {remoteCaps.focusMode === 'manual' &&
+                        remoteCaps.focusDistance.supported && (
+                          <input
+                            type="range"
+                            min={remoteCaps.focusDistance.min}
+                            max={remoteCaps.focusDistance.max}
+                            step={remoteCaps.focusDistance.step || 0.05}
+                            value={remoteCaps.focusDistance.value}
+                            onChange={(e) =>
+                              onSendRemoteControl({
+                                type: 'setFocus',
+                                mode: 'manual',
+                                distance: Number(e.target.value),
+                              })
+                            }
+                            className="w-full accent-[#D4A853] h-1.5"
+                          />
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {nativeCameraActive && nativeHwCaps && (
+              <div className="rounded-xl bg-[#181C24] border border-[#D4A853]/30 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F3CF86]">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Control CameraX Pro (Hardware)
+                  </span>
+                  {onSwitchNativeLens && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchNativeLens(nativeHwCaps.lens !== 'front')}
+                      className="h-6 px-2 rounded-md bg-[#10141C] border border-white/15 text-[9.5px] font-semibold text-[#E2E8F0] inline-flex items-center gap-1"
+                    >
+                      <FlipHorizontal2 className="w-3 h-3 text-[#D4A853]" />
+                      {nativeHwCaps.lens === 'front' ? 'Trasera' : 'Frontal'}
+                    </button>
+                  )}
+                </div>
+
+                {nativeHwCaps.exposureSupported && onNativeExposure && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                        <Sun className="w-3 h-3 text-[#D4A853]" />
+                        Exposición (EV)
+                      </span>
+                      <span className="font-mono text-[#D4A853]">
+                        {nativeHwCaps.exposureEv > 0
+                          ? `+${nativeHwCaps.exposureEv.toFixed(1)}`
+                          : nativeHwCaps.exposureEv.toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={nativeHwCaps.exposureMinEv}
+                      max={nativeHwCaps.exposureMaxEv}
+                      step={nativeHwCaps.exposureStepEv || 0.25}
+                      value={nativeHwCaps.exposureEv}
+                      onChange={(e) => onNativeExposure(Number(e.target.value))}
+                      className="w-full accent-[#D4A853] h-1.5"
+                    />
+                  </div>
+                )}
+
+                {nativeHwCaps.zoomSupported && onNativeZoom && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+                        <ZoomIn className="w-3 h-3 text-[#38BDF8]" />
+                        Zoom
+                      </span>
+                      <span className="font-mono text-[#38BDF8]">
+                        {nativeHwCaps.zoomRatio.toFixed(1)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={nativeHwCaps.zoomMin}
+                      max={Math.min(nativeHwCaps.zoomMax, 6)}
+                      step={0.1}
+                      value={Math.min(nativeHwCaps.zoomRatio, 6)}
+                      onChange={(e) => onNativeZoom(Number(e.target.value))}
+                      className="w-full accent-[#38BDF8] h-1.5"
+                    />
+                  </div>
+                )}
+
+                {onNativeFocus && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 text-[10px] text-[#CBD5E1]">
+                        <Focus className="w-3 h-3 text-[#10B981]" />
+                        Enfoque Camera2
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onNativeFocus(false, nativeHwCaps.focusDistance01)}
+                          className={`h-6 px-2 rounded text-[9.5px] font-semibold border ${
+                            nativeHwCaps.focusMode === 'continuous'
+                              ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7]'
+                              : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                          }`}
+                        >
+                          Auto AF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNativeFocus(true, nativeHwCaps.focusDistance01)}
+                          className={`h-6 px-2 rounded text-[9.5px] font-semibold border ${
+                            nativeHwCaps.focusMode === 'manual'
+                              ? 'bg-[#D4A853]/22 border-[#D4A853]/60 text-[#F3CF86]'
+                              : 'bg-[#10141C] border-white/10 text-[#94A3B8]'
+                          }`}
+                        >
+                          {nativeHwCaps.manualFocusSupported ? 'Manual MF' : 'Bloq. AE/AF'}
+                        </button>
+                      </div>
+                    </div>
+                    {nativeHwCaps.focusMode === 'manual' &&
+                      nativeHwCaps.manualFocusSupported && (
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={nativeHwCaps.focusDistance01}
+                          onChange={(e) => onNativeFocus(true, Number(e.target.value))}
+                          className="w-full accent-[#D4A853] h-1.5"
+                        />
+                      )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Precision Sliders */}
             <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
               <SliderRow
@@ -896,6 +1357,22 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 max={100}
                 value={beauty.eyeBrighten}
                 onChange={(v) => updateBeauty({ eyeBrighten: v })}
+              />
+              <SliderRow
+                label="Rubor saludable B612"
+                valueLabel={`${beauty.rosyBlush}%`}
+                min={0}
+                max={100}
+                value={beauty.rosyBlush}
+                onChange={(v) => updateBeauty({ rosyBlush: v })}
+              />
+              <SliderRow
+                label="Limpieza poca luz (Denoise)"
+                valueLabel={`${beauty.lowLightDenoise}%`}
+                min={0}
+                max={100}
+                value={beauty.lowLightDenoise}
+                onChange={(v) => updateBeauty({ lowLightDenoise: v })}
               />
               <SliderRow
                 label="Luminosidad de estudio (Pómulos / Nariz)"

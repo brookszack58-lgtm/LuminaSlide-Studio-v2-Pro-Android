@@ -1,4 +1,4 @@
-import type { FacecamConfig } from './cameraBeauty';
+import { getColorFilterIndex, type FacecamConfig } from './cameraBeauty';
 
 export interface NativeCameraEvent {
   active: boolean;
@@ -13,6 +13,22 @@ export interface NativeCameraRect {
   radius: number;
   visible: boolean;
   drawBorder: boolean;
+}
+
+export interface NativeCameraHardwareCapabilities {
+  lens: 'front' | 'back';
+  exposureSupported: boolean;
+  exposureMinEv: number;
+  exposureMaxEv: number;
+  exposureStepEv: number;
+  exposureEv: number;
+  zoomSupported: boolean;
+  zoomMin: number;
+  zoomMax: number;
+  zoomRatio: number;
+  manualFocusSupported: boolean;
+  focusMode: 'continuous' | 'manual';
+  focusDistance01: number;
 }
 
 export interface WifiSignalingHostInfo {
@@ -30,6 +46,11 @@ export interface LuminaNativeBridgeApi {
   startNativeCamera(fluid: boolean): void;
   stopNativeCamera(): void;
   updateBeautyConfig(configJson: string): void;
+  getNativeCameraCapabilities(): string;
+  setNativeCameraExposure(ev: number): boolean;
+  setNativeCameraFocus(manual: boolean, distance01: number): boolean;
+  setNativeCameraZoom(ratio: number): boolean;
+  switchNativeCameraLens(front: boolean): void;
   setCameraOverlayRect(
     x: number,
     y: number,
@@ -161,9 +182,13 @@ export function syncNativeBeautyConfig(config: FacecamConfig, compareSplit: bool
     matteControl: Math.max(0, Math.min(100, b.matteControl)),
     eyeBrighten: Math.max(0, Math.min(100, b.eyeBrighten)),
     skinTextureKeep: Math.max(0, Math.min(100, b.skinTextureKeep)),
+    rosyBlush: Math.max(0, Math.min(100, b.rosyBlush)),
+    lowLightDenoise: Math.max(0, Math.min(100, b.lowLightDenoise)),
     brightness: Math.max(-20, Math.min(30, b.brightness)),
     warmth: Math.max(-15, Math.min(25, b.warmth)),
     definition: Math.max(0, Math.min(100, b.definition)),
+    colorFilterIndex: getColorFilterIndex(b.colorFilter),
+    filterIntensity: Math.max(0, Math.min(100, b.filterIntensity)),
     mirror: Boolean(config.mirror),
     compareSplit: Boolean(compareSplit),
     fluidQuality: config.performanceMode === 'fluid',
@@ -173,6 +198,88 @@ export function syncNativeBeautyConfig(config: FacecamConfig, compareSplit: bool
   } catch {
     // ignore bridge serialization errors
   }
+}
+
+export function getNativeCameraCapabilities(): NativeCameraHardwareCapabilities | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.getNativeCameraCapabilities !== 'function') return null;
+  try {
+    const raw = bridge.getNativeCameraCapabilities();
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<NativeCameraHardwareCapabilities>;
+    return {
+      lens: p.lens === 'back' ? 'back' : 'front',
+      exposureSupported: Boolean(p.exposureSupported),
+      exposureMinEv: typeof p.exposureMinEv === 'number' ? p.exposureMinEv : -2,
+      exposureMaxEv: typeof p.exposureMaxEv === 'number' ? p.exposureMaxEv : 2,
+      exposureStepEv: typeof p.exposureStepEv === 'number' && p.exposureStepEv > 0 ? p.exposureStepEv : 0.25,
+      exposureEv: typeof p.exposureEv === 'number' ? p.exposureEv : 0,
+      zoomSupported: Boolean(p.zoomSupported),
+      zoomMin: typeof p.zoomMin === 'number' ? p.zoomMin : 1,
+      zoomMax: typeof p.zoomMax === 'number' ? p.zoomMax : 1,
+      zoomRatio: typeof p.zoomRatio === 'number' ? p.zoomRatio : 1,
+      manualFocusSupported: Boolean(p.manualFocusSupported),
+      focusMode: p.focusMode === 'manual' ? 'manual' : 'continuous',
+      focusDistance01: typeof p.focusDistance01 === 'number' ? p.focusDistance01 : 0.5,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeCameraExposure(ev: number): boolean {
+  try {
+    return Boolean(getBridge()?.setNativeCameraExposure?.(ev));
+  } catch {
+    return false;
+  }
+}
+
+export function setNativeCameraFocus(manual: boolean, distance01: number): boolean {
+  try {
+    return Boolean(getBridge()?.setNativeCameraFocus?.(Boolean(manual), distance01));
+  } catch {
+    return false;
+  }
+}
+
+export function setNativeCameraZoom(ratio: number): boolean {
+  try {
+    return Boolean(getBridge()?.setNativeCameraZoom?.(ratio));
+  } catch {
+    return false;
+  }
+}
+
+export function switchNativeCameraLens(front: boolean): Promise<{ ok: boolean; error?: string }> {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.switchNativeCameraLens !== 'function') {
+    return Promise.resolve({ ok: false, error: 'Cambio de lente nativo no disponible.' });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (window.__luminaNativeCameraEvent === onEvent) {
+        window.__luminaNativeCameraEvent = undefined;
+      }
+      resolve(result);
+    };
+    const onEvent = (ev: NativeCameraEvent) => {
+      finish(ev?.active ? { ok: true } : { ok: false, error: ev?.error || 'Error al cambiar lente.' });
+    };
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: 'Tiempo de espera agotado al cambiar lente.' });
+    }, 8000);
+    window.__luminaNativeCameraEvent = onEvent;
+    try {
+      bridge.switchNativeCameraLens(Boolean(front));
+    } catch {
+      finish({ ok: false, error: 'Error al invocar cambio de lente en Android.' });
+    }
+  });
 }
 
 export function syncNativeCameraRect(rect: NativeCameraRect): void {

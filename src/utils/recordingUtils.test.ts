@@ -206,3 +206,52 @@ test('generateQrSvg produces valid crisp SVG markup for Wi-Fi pairing payload', 
   assert.ok(svg.includes('fill="#090B0E" d="M'));
   assert.ok(svg.endsWith('</svg>'));
 });
+
+import { CAMERA_COLOR_FILTERS, getColorFilterIndex } from './cameraBeauty';
+import { resolveBitrateBps, selectPreferredVideoCodecs } from '../services/remoteCameraRtc';
+
+test('v2.2.0 B612 warm preset, modern color filters, and remote HD profile stay valid and exclude Cyberpunk/Retro', () => {
+  const b612Warm = BEAUTY_PRESETS.find((p) => p.id === 'b612-warm');
+  assert.ok(b612Warm);
+  assert.ok(b612Warm.settings.rosyBlush > 0);
+  assert.ok(b612Warm.settings.lowLightDenoise > 0);
+
+  assert.equal(CAMERA_COLOR_FILTERS.length, 8);
+  assert.equal(getColorFilterIndex('none'), 0);
+  assert.equal(getColorFilterIndex('b612-peach'), 1);
+  assert.equal(getColorFilterIndex('mono-editorial'), 7);
+  for (const f of CAMERA_COLOR_FILTERS) {
+    assert.ok(!/cyberpunk|retro/i.test(f.name), `unexpected filter name: ${f.name}`);
+  }
+
+  for (const preset of BEAUTY_PRESETS) {
+    assert.ok(preset.settings.rosyBlush >= 0 && preset.settings.rosyBlush <= 100);
+    assert.ok(preset.settings.lowLightDenoise >= 0 && preset.settings.lowLightDenoise <= 100);
+    assert.ok(preset.settings.filterIntensity >= 0 && preset.settings.filterIntensity <= 100);
+  }
+
+  const remoteFluid = resolveCameraPerformanceProfile('fluid', undefined, true);
+  assert.equal(remoteFluid.maxWidth, 640);
+  const remoteUltra = resolveCameraPerformanceProfile('ultra', undefined, true);
+  assert.equal(remoteUltra.maxWidth, 960);
+});
+
+test('v2.2.0 WebRTC Pro bitrate ladder reaches 7.5 Mbps and prioritizes H.264/VP9 while preserving RTX/VP8', () => {
+  assert.equal(resolveBitrateBps(true, 'fluid'), 3_500_000);
+  assert.equal(resolveBitrateBps(true, 'hd'), 5_500_000);
+  assert.equal(resolveBitrateBps(true, 'ultra'), 7_500_000);
+  assert.equal(resolveBitrateBps(false, 'ultra'), 4_800_000);
+
+  const input = [
+    { mimeType: 'video/VP8' },
+    { mimeType: 'video/rtx' },
+    { mimeType: 'video/VP9' },
+    { mimeType: 'video/H264' },
+    { mimeType: 'video/red' },
+  ];
+  const ordered = selectPreferredVideoCodecs(input);
+  assert.deepEqual(
+    ordered.map((c) => c.mimeType),
+    ['video/H264', 'video/VP9', 'video/VP8', 'video/rtx', 'video/red']
+  );
+});

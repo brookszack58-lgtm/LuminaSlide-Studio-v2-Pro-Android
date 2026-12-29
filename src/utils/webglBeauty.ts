@@ -1,4 +1,4 @@
-import type { CameraBeautySettings, VirtualBgMode } from './cameraBeauty';
+import { getColorFilterIndex, type CameraBeautySettings, type VirtualBgMode } from './cameraBeauty';
 
 export interface WebGLBeautyRenderParams {
   video: HTMLVideoElement;
@@ -60,9 +60,13 @@ uniform float uStudioGlow;
 uniform float uMatte;
 uniform float uEyeBrighten;
 uniform float uTextureKeep;
+uniform float uRosyBlush;
+uniform float uLowLightDenoise;
 uniform float uBrightness;
 uniform float uWarmth;
 uniform float uDefinition;
+uniform float uColorFilter;
+uniform float uFilterIntensity;
 
 float luma(vec3 c) {
   return dot(c, vec3(0.299, 0.587, 0.114));
@@ -138,17 +142,80 @@ vec3 sampleBokeh(sampler2D tex, vec2 uv, float radiusPx) {
   return acc;
 }
 
+// Modern editorial/B612 color grading (strict GLSL ES 1.00, no switch, NaN-safe)
+vec3 applyColorFilter(vec3 c, float filterId, float intensity) {
+  if (filterId < 0.5 || intensity < 0.01) return c;
+  vec3 graded = c;
+  float y = luma(c);
+
+  if (filterId < 1.5) {
+    // 1: Durazno B612 (luminous peach-rose, soft lifted shadows)
+    vec3 lift = vec3(0.032, 0.018, 0.016);
+    graded = c * vec3(1.06, 1.01, 0.98) + lift * (1.0 - c);
+    vec3 peach = vec3(1.04, 0.96, 0.94);
+    graded = mix(graded, graded * peach, 0.35);
+    graded = mix(vec3(luma(graded)), graded, 1.08);
+    graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.14);
+  } else if (filterId < 2.5) {
+    // 2: Crema Suave (airy studio cream highlights)
+    graded = pow(max(c, vec3(0.0001)), vec3(0.95));
+    graded = mix(graded, vec3(0.98, 0.94, 0.88), 0.08 * (1.0 - y * 0.45));
+    graded = mix(vec3(luma(graded)), graded, 0.92);
+    graded = clamp(graded * 1.03 + vec3(0.018, 0.015, 0.008), 0.0, 1.0);
+  } else if (filterId < 3.5) {
+    // 3: Hora Dorada (modern solar honey warmth)
+    float mid = c.r * 0.3 + c.g * 0.5 + c.b * 0.2;
+    vec3 hi = vec3(1.07, 1.02, 0.90);
+    vec3 sh = vec3(1.02, 0.96, 0.89);
+    graded = c * mix(sh, hi, smoothstep(0.25, 0.85, mid));
+    graded = mix(vec3(luma(graded)), graded, 1.12);
+    graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.16);
+  } else if (filterId < 4.5) {
+    // 4: Aire Limpio (pure whites, clean cool-neutral modern clarity)
+    graded = pow(max(c, vec3(0.0001)), vec3(0.96));
+    graded = graded * vec3(0.98, 1.00, 1.04) + vec3(0.008, 0.012, 0.020);
+    graded = mix(vec3(luma(graded)), graded, 0.96);
+    graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.12);
+  } else if (filterId < 5.5) {
+    // 5: Cine Moderno (deep cool shadows, natural warm midtones/skin)
+    float shadowW = 1.0 - smoothstep(0.18, 0.58, y);
+    float hiW = smoothstep(0.52, 0.92, y);
+    graded = c;
+    graded += vec3(-0.028, 0.018, 0.042) * shadowW;
+    graded += vec3(0.045, 0.016, -0.026) * hiW;
+    graded = mix(vec3(luma(graded)), graded, 1.06);
+    graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.26);
+  } else if (filterId < 6.5) {
+    // 6: Vibrante HD (mirrorless crisp vivid pop)
+    float gy = luma(c);
+    float maxC = max(c.r, max(c.g, c.b));
+    float minC = min(c.r, min(c.g, c.b));
+    float sat = (maxC - minC) / max(0.001, maxC);
+    float boost = mix(1.26, 1.06, sat);
+    graded = mix(vec3(gy), c, boost);
+    graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.22);
+  } else {
+    // 7: Blanco y Negro (high-dynamic-range editorial monochrome)
+    float mono = dot(c, vec3(0.32, 0.55, 0.13));
+    mono = clamp(mono * 1.04 + 0.01, 0.0, 1.0);
+    float monoS = mono * mono * (3.0 - 2.0 * mono);
+    graded = vec3(mix(mono, monoS, 0.42));
+  }
+
+  return clamp(mix(c, clamp(graded, 0.0, 1.0), clamp(intensity, 0.0, 1.0)), 0.0, 1.0);
+}
+
 void main() {
   vec3 orig = sampleVideo(vUv);
   vec3 color = orig;
 
-  // 1) Determine disjoint skin, under-eye, eye/teeth, and studio highlight masks
+  // 1) Determine disjoint skin, under-eye, eye/teeth, lip, cheek, and studio highlight masks
   float ycbcrSkin = detectYCbCrSkin(orig);
   vec4 fMask = uHasFaceMask > 0.5 ? sampleFaceMask(vUv) : vec4(0.0);
   // Disjoint 4-channel AI mask encoding:
   // - fMask.r = 1 inside face skin oval, 0 on eyes/eyebrows/lips
   // - fMask.g = 1 on under-eye crescents (where R is high) OR eyes/inner-mouth (where R=0, A=1)
-  // - fMask.b = 1 on studio highlight zones (cheekbones, forehead, nose bridge)
+  // - fMask.b = 1 on studio highlight zones (R high) OR outer lips (R=0, G=0, A=1)
   // - fMask.a = 1 inside whole face bounding zone (including protected features)
   float skinWeight = ycbcrSkin;
   if (uHasFaceMask > 0.5) {
@@ -162,20 +229,45 @@ void main() {
   float eyeTeethZone = (uHasFaceMask > 0.5 && fMask.a > 0.5)
     ? clamp(fMask.g * (1.0 - smoothstep(0.08, 0.28, fMask.r)), 0.0, 1.0)
     : 0.0;
-  float glowZone = uHasFaceMask > 0.5
+  float lipZone = (uHasFaceMask > 0.5 && fMask.a > 0.5 && fMask.r < 0.2 && fMask.g < 0.2)
     ? fMask.b
+    : 0.0;
+  float glowZone = uHasFaceMask > 0.5
+    ? (fMask.b * smoothstep(0.25, 0.6, fMask.r))
     : (ycbcrSkin * smoothstep(0.45, 0.85, luma(orig)) * 0.45);
+  float cheekZone = uHasFaceMask > 0.5
+    ? (fMask.b * smoothstep(0.25, 0.6, fMask.r))
+    : (skinWeight * smoothstep(0.32, 0.78, luma(orig)) * 0.55);
 
-  // Pre-sample 4 cardinal neighbors once for both frequency separation & unsharp masking
+  // Pre-sample 4 cardinal neighbors once for frequency separation, chroma denoise & unsharp masking
   float activeBeauty = max(max(uSmoothness, uBlemish), max(uUnderEye, uMatte));
   vec3 highFreq = vec3(0.0);
-  if (activeBeauty > 0.01 || uDefinition > 0.01 || uEyeBrighten > 0.01) {
+  vec3 localAvg = orig;
+  if (activeBeauty > 0.01 || uDefinition > 0.01 || uEyeBrighten > 0.01 || uLowLightDenoise > 0.01) {
     vec3 n1 = sampleVideo(vUv + vec2( uTexel.x,  0.0));
     vec3 n2 = sampleVideo(vUv + vec2(-uTexel.x,  0.0));
     vec3 n3 = sampleVideo(vUv + vec2( 0.0,  uTexel.y));
     vec3 n4 = sampleVideo(vUv + vec2( 0.0, -uTexel.y));
-    vec3 localAvg = (n1 + n2 + n3 + n4) * 0.25;
+    localAvg = (n1 + n2 + n3 + n4) * 0.25;
     highFreq = orig - localAvg;
+  }
+
+  // 1b) Luma-preserving chroma noise reduction for low-light rooms
+  vec3 workOrig = orig;
+  if (uLowLightDenoise > 0.01) {
+    float origY0 = luma(orig);
+    float darkWeight = 1.0 - smoothstep(0.18, 0.62, origY0);
+    float avgY0 = luma(localAvg);
+    vec3 chromaOrig = orig - vec3(origY0);
+    vec3 chromaAvg = localAvg - vec3(avgY0);
+    float dChroma = length(chromaOrig - chromaAvg);
+    float edgeKeep = exp(-dChroma * dChroma / 0.012);
+    float dnAmt = uLowLightDenoise * mix(0.28, 0.82, darkWeight) * edgeKeep;
+    workOrig = clamp(vec3(origY0) + mix(chromaOrig, chromaAvg, dnAmt), 0.0, 1.0);
+    // Gentle luma micro-grain suppression in deepest shadows only
+    float lumaDn = uLowLightDenoise * darkWeight * edgeKeep * 0.22 * (1.0 - smoothstep(0.04, 0.14, abs(origY0 - avgY0)));
+    workOrig = mix(workOrig, localAvg, lumaDn);
+    color = workOrig;
   }
 
   // 2) Quality-Adaptive Multi-Ring Bilateral + Real Frequency Separation + Anti-Shine
@@ -185,7 +277,7 @@ void main() {
     float sigmaColor = mix(0.022, 0.088, max(uSmoothness, uBlemish));
     float invTwoSigma = 1.0 / max(0.001, 2.0 * sigmaColor * sigmaColor);
 
-    vec3 sum = orig * 1.15;
+    vec3 sum = workOrig * 1.15;
     float wSum = 1.15;
 
     // Inner hexagonal ring (6 taps)
@@ -193,7 +285,7 @@ void main() {
       float ang = float(i) * 1.04719755;
       vec2 off = vec2(cos(ang), sin(ang)) * r1 * uTexel;
       vec3 s = sampleVideo(vUv + off);
-      vec3 d = (s - orig) * vec3(1.12, 1.24, 1.0);
+      vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
       float dist2 = dot(d, d);
       float w = exp(-dist2 * invTwoSigma) * 0.88;
       sum += s * w;
@@ -206,7 +298,7 @@ void main() {
         float ang = float(j) * 1.04719755 + 0.52359878;
         vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
         vec3 s = sampleVideo(vUv + off);
-        vec3 d = (s - orig) * vec3(1.12, 1.24, 1.0);
+        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
         float dist2 = dot(d, d);
         float w = exp(-dist2 * invTwoSigma) * 0.62;
         sum += s * w;
@@ -217,7 +309,7 @@ void main() {
         float ang = float(j) * 1.57079633 + 0.78539816;
         vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
         vec3 s = sampleVideo(vUv + off);
-        vec3 d = (s - orig) * vec3(1.12, 1.24, 1.0);
+        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
         float dist2 = dot(d, d);
         float w = exp(-dist2 * invTwoSigma) * 0.64;
         sum += s * w;
@@ -228,13 +320,13 @@ void main() {
     vec3 bilateral = sum / max(0.001, wSum);
 
     // 2a) Targeted Dark-Spot / Pore Lift + subtle redness/blotch evening
-    float origY = luma(orig);
+    float origY = luma(workOrig);
     float smoothY = luma(bilateral);
     float darkSpot = max(0.0, smoothY - origY);
     float spotLift = clamp(darkSpot * (5.2 + uBlemish * 5.0) * uBlemish, 0.0, 0.94);
-    vec3 blemishFixed = mix(orig, bilateral * (1.0 + uBlemish * 0.03), spotLift);
+    vec3 blemishFixed = mix(workOrig, bilateral * (1.0 + uBlemish * 0.03), spotLift);
 
-    float redExcess = max(0.0, (orig.r - orig.g) - (bilateral.r - bilateral.g));
+    float redExcess = max(0.0, (workOrig.r - workOrig.g) - (bilateral.r - bilateral.g));
     float redFix = clamp(redExcess * 2.4 * max(uBlemish, uSmoothness * 0.7), 0.0, 0.48) * skinWeight;
     blemishFixed = mix(blemishFixed, bilateral, redFix);
 
@@ -279,6 +371,22 @@ void main() {
     color = clamp(color, 0.0, 1.0);
   }
 
+  // 4b) B612 Healthy Rosy Cheek & Natural Lip Glow
+  if (uRosyBlush > 0.01) {
+    if (cheekZone > 0.01) {
+      vec3 peachBlush = vec3(0.95, 0.56, 0.54);
+      color = mix(color, clamp(mix(color, peachBlush, 0.35), 0.0, 1.0), uRosyBlush * cheekZone * 0.24);
+    }
+    if (lipZone > 0.01) {
+      vec3 roseLip = vec3(0.86, 0.38, 0.42);
+      float lipAmt = uRosyBlush * lipZone * 0.28;
+      color = mix(color, mix(color, roseLip, 0.52), lipAmt);
+      float yL = luma(color);
+      color = mix(vec3(yL), color, 1.0 + lipAmt * 0.35);
+    }
+    color = clamp(color, 0.0, 1.0);
+  }
+
   // 5) Dimensional Editorial Studio Glow (damped smoothly when matte control is high)
   if (uStudioGlow > 0.01 && glowZone > 0.01) {
     float matteDamp = 1.0 - uMatte * 0.28;
@@ -309,6 +417,9 @@ void main() {
     color += vec3(uWarmth * 0.22, uWarmth * 0.08, -uWarmth * 0.15) * warmBell;
   }
   color = clamp(color, 0.0, 1.0);
+
+  // 7b) Modern B612 / Editorial Color Filter Grading (applied before virtual BG compositing)
+  color = applyColorFilter(color, uColorFilter, uFilterIntensity);
 
   // 8) AI Virtual Background Compositing
   float outAlpha = 1.0;
@@ -473,9 +584,13 @@ export class WebGLBeautyRenderer {
       'uMatte',
       'uEyeBrighten',
       'uTextureKeep',
+      'uRosyBlush',
+      'uLowLightDenoise',
       'uBrightness',
       'uWarmth',
       'uDefinition',
+      'uColorFilter',
+      'uFilterIntensity',
     ];
     for (const name of uniformNames) {
       this.locs[name] = gl.getUniformLocation(prog, name);
@@ -616,9 +731,13 @@ export class WebGLBeautyRenderer {
     gl.uniform1f(this.locs.uMatte, Math.max(0, Math.min(1, b.matteControl / 100)));
     gl.uniform1f(this.locs.uEyeBrighten, Math.max(0, Math.min(1, b.eyeBrighten / 100)));
     gl.uniform1f(this.locs.uTextureKeep, Math.max(0, Math.min(1, b.skinTextureKeep / 100)));
+    gl.uniform1f(this.locs.uRosyBlush, Math.max(0, Math.min(1, b.rosyBlush / 100)));
+    gl.uniform1f(this.locs.uLowLightDenoise, Math.max(0, Math.min(1, b.lowLightDenoise / 100)));
     gl.uniform1f(this.locs.uBrightness, Math.max(-0.25, Math.min(0.35, b.brightness / 100)));
     gl.uniform1f(this.locs.uWarmth, Math.max(-0.2, Math.min(0.3, b.warmth / 100)));
     gl.uniform1f(this.locs.uDefinition, Math.max(0, Math.min(1, b.definition / 100)));
+    gl.uniform1f(this.locs.uColorFilter, getColorFilterIndex(b.colorFilter));
+    gl.uniform1f(this.locs.uFilterIntensity, Math.max(0, Math.min(1, b.filterIntensity / 100)));
 
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);

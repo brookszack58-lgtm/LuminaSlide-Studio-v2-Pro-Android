@@ -13,8 +13,8 @@ android {
         applicationId = "com.luminaslide.studio.pro"
         minSdk = 24
         targetSdk = 35
-        versionCode = 210
-        versionName = "2.1.0"
+        versionCode = 220
+        versionName = "2.2.0"
     }
 
     signingConfigs {
@@ -50,6 +50,7 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += "-opt-in=androidx.camera.camera2.interop.ExperimentalCamera2Interop"
     }
 
     androidResources {

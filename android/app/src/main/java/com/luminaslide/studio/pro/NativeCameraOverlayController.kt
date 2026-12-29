@@ -3,6 +3,8 @@ package com.luminaslide.studio.pro
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.util.Size
 import android.view.Gravity
 import android.view.TextureView
@@ -10,12 +12,20 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 class NativeCameraOverlayController(
@@ -28,9 +38,29 @@ class NativeCameraOverlayController(
     private val renderer: GlBeautyCameraRenderer = GlBeautyCameraRenderer(textureView)
 
     private var cameraProvider: ProcessCameraProvider? = null
+    private var boundCamera: Camera? = null
     private var cornerRadiusPx: Float = 0f
     private var isStarted: Boolean = false
     private var lastBorderVisible: Boolean = true
+    private var useFrontCamera: Boolean = true
+    private var lastFluid: Boolean = false
+    private var lastParams: BeautyParams = BeautyParams()
+
+    @Volatile private var exposureSupported: Boolean = false
+    @Volatile private var exposureMinEv: Float = -2f
+    @Volatile private var exposureMaxEv: Float = 2f
+    @Volatile private var exposureStepEv: Float = 0.25f
+    @Volatile private var currentExposureEv: Float = 0f
+
+    @Volatile private var zoomSupported: Boolean = false
+    @Volatile private var zoomMin: Float = 1f
+    @Volatile private var zoomMax: Float = 1f
+    @Volatile private var currentZoomRatio: Float = 1f
+
+    @Volatile private var manualFocusSupported: Boolean = false
+    @Volatile private var minFocusDistance: Float = 0f
+    @Volatile private var manualFocusActive: Boolean = false
+    @Volatile private var currentFocusDistance01: Float = 0.5f
 
     init {
         overlayContainer.visibility = View.GONE
@@ -74,55 +104,230 @@ class NativeCameraOverlayController(
         }
     }
 
+    private fun effectiveParams(params: BeautyParams): BeautyParams {
+        return if (useFrontCamera) params else params.copy(mirror = false)
+    }
+
+    private fun refreshCameraCapabilities(camera: Camera) {
+        try {
+            val expState = camera.cameraInfo.exposureState
+            val range = expState.exposureCompensationRange
+            val step = expState.exposureCompensationStep.toFloat()
+            exposureSupported = expState.isExposureCompensationSupported && step > 0f
+            exposureStepEv = if (step > 0f) step else 0.25f
+            exposureMinEv = range.lower * exposureStepEv
+            exposureMaxEv = range.upper * exposureStepEv
+            currentExposureEv = expState.exposureCompensationIndex * exposureStepEv
+        } catch (_: Throwable) {
+            exposureSupported = false
+        }
+
+        try {
+            val zs = camera.cameraInfo.zoomState.value
+            zoomMin = zs?.minZoomRatio ?: 1f
+            zoomMax = zs?.maxZoomRatio ?: 1f
+            currentZoomRatio = zs?.zoomRatio ?: 1f
+            zoomSupported = zoomMax > zoomMin + 0.05f
+        } catch (_: Throwable) {
+            zoomSupported = false
+        }
+
+        try {
+            val minDist = Camera2CameraInfo.from(camera.cameraInfo)
+                .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
+            minFocusDistance = (minDist ?: 0f).coerceAtLeast(0f)
+            manualFocusSupported = minFocusDistance > 0f
+            manualFocusActive = false
+            currentFocusDistance01 = 0.5f
+        } catch (_: Throwable) {
+            minFocusDistance = 0f
+            manualFocusSupported = false
+            manualFocusActive = false
+        }
+    }
+
     fun startCamera(fluid: Boolean, onResult: (active: Boolean, error: String?) -> Unit) {
         activity.runOnUiThread {
-            if (isStarted && cameraProvider != null) {
+            lastFluid = fluid
+            if (isStarted && cameraProvider != null && boundCamera != null) {
                 onResult(true, null)
                 return@runOnUiThread
             }
-            renderer.startThread()
-            val providerFuture = ProcessCameraProvider.getInstance(activity)
-            providerFuture.addListener({
-                try {
-                    val provider = providerFuture.get()
-                    cameraProvider = provider
+            bindCameraInternal(fluid = fluid, front = useFrontCamera, onResult = onResult)
+        }
+    }
 
-                    val targetSize = if (fluid) Size(640, 480) else Size(1280, 720)
-                    val selector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                targetSize,
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                            )
+    fun switchLens(front: Boolean, onResult: (active: Boolean, error: String?) -> Unit) {
+        activity.runOnUiThread {
+            useFrontCamera = front
+            renderer.updateBeauty(effectiveParams(lastParams))
+            bindCameraInternal(fluid = lastFluid, front = front, onResult = onResult)
+        }
+    }
+
+    private fun bindCameraInternal(
+        fluid: Boolean,
+        front: Boolean,
+        onResult: (active: Boolean, error: String?) -> Unit,
+    ) {
+        renderer.startThread()
+        val providerFuture = ProcessCameraProvider.getInstance(activity)
+        providerFuture.addListener({
+            try {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+
+                val targetSize = if (fluid) Size(1280, 720) else Size(1920, 1080)
+                val selector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            targetSize,
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
+                val previewBuilder = Preview.Builder()
+                    .setResolutionSelector(selector)
+
+                try {
+                    Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    )
+                } catch (_: Throwable) {
+                    // ignore if stabilization is unsupported on this lens
+                }
+
+                val preview = previewBuilder.build()
+                preview.setSurfaceProvider(renderer)
+
+                val preferred = if (front) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                val fallback = if (front) {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+                val cameraSelector = when {
+                    provider.hasCamera(preferred) -> {
+                        useFrontCamera = front
+                        preferred
+                    }
+                    provider.hasCamera(fallback) -> {
+                        useFrontCamera = !front
+                        fallback
+                    }
+                    else -> {
+                        onResult(false, "No se encontró ninguna cámara en este dispositivo.")
+                        return@addListener
+                    }
+                }
+
+                provider.unbindAll()
+                val camera = provider.bindToLifecycle(activity, cameraSelector, preview)
+                boundCamera = camera
+                refreshCameraCapabilities(camera)
+                renderer.updateBeauty(effectiveParams(lastParams))
+                isStarted = true
+                onResult(true, null)
+            } catch (t: Throwable) {
+                isStarted = false
+                boundCamera = null
+                onResult(false, t.localizedMessage ?: "Error al iniciar CameraX GPU.")
+            }
+        }, ContextCompat.getMainExecutor(activity))
+    }
+
+    fun getHardwareCapabilitiesJson(): String {
+        val obj = JSONObject().apply {
+            put("lens", if (useFrontCamera) "front" else "back")
+            put("exposureSupported", exposureSupported)
+            put("exposureMinEv", exposureMinEv.toDouble())
+            put("exposureMaxEv", exposureMaxEv.toDouble())
+            put("exposureStepEv", exposureStepEv.toDouble())
+            put("exposureEv", currentExposureEv.toDouble())
+            put("zoomSupported", zoomSupported)
+            put("zoomMin", zoomMin.toDouble())
+            put("zoomMax", zoomMax.toDouble())
+            put("zoomRatio", currentZoomRatio.toDouble())
+            put("manualFocusSupported", manualFocusSupported)
+            put("focusMode", if (manualFocusActive) "manual" else "continuous")
+            put("focusDistance01", currentFocusDistance01.toDouble())
+        }
+        return obj.toString()
+    }
+
+    fun setExposureEv(ev: Float): Boolean {
+        val camera = boundCamera ?: return false
+        if (!exposureSupported) return false
+        val expState = camera.cameraInfo.exposureState
+        val step = expState.exposureCompensationStep.toFloat()
+        if (step <= 0f) return false
+        val range = expState.exposureCompensationRange
+        val idx = (ev / step).roundToInt().coerceIn(range.lower, range.upper)
+        currentExposureEv = idx * step
+        activity.runOnUiThread {
+            try {
+                camera.cameraControl.setExposureCompensationIndex(idx)
+            } catch (_: Throwable) {
+            }
+        }
+        return true
+    }
+
+    fun setZoomRatio(ratio: Float): Boolean {
+        val camera = boundCamera ?: return false
+        if (!zoomSupported) return false
+        val clamped = ratio.coerceIn(zoomMin, zoomMax)
+        currentZoomRatio = clamped
+        activity.runOnUiThread {
+            try {
+                camera.cameraControl.setZoomRatio(clamped)
+            } catch (_: Throwable) {
+            }
+        }
+        return true
+    }
+
+    fun setFocus(manual: Boolean, distance01: Float): Boolean {
+        val camera = boundCamera ?: return false
+        val clampedDist = distance01.coerceIn(0f, 1f)
+        manualFocusActive = manual
+        currentFocusDistance01 = clampedDist
+        activity.runOnUiThread {
+            try {
+                val c2Control = Camera2CameraControl.from(camera.cameraControl)
+                if (!manual) {
+                    c2Control.clearCaptureRequestOptions()
+                    camera.cameraControl.cancelFocusAndMetering()
+                } else if (minFocusDistance > 0f) {
+                    val opts = CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(
+                            CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_OFF
+                        )
+                        .setCaptureRequestOption(
+                            CaptureRequest.LENS_FOCUS_DISTANCE,
+                            clampedDist * minFocusDistance
                         )
                         .build()
-
-                    val preview = Preview.Builder()
-                        .setResolutionSelector(selector)
-                        .build()
-                    preview.setSurfaceProvider(renderer)
-
-                    val cameraSelector = when {
-                        provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
-                            CameraSelector.DEFAULT_FRONT_CAMERA
-                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
-                            CameraSelector.DEFAULT_BACK_CAMERA
-                        else -> {
-                            onResult(false, "No se encontró ninguna cámara en este dispositivo.")
-                            return@addListener
-                        }
-                    }
-
-                    provider.unbindAll()
-                    provider.bindToLifecycle(activity, cameraSelector, preview)
-                    isStarted = true
-                    onResult(true, null)
-                } catch (t: Throwable) {
-                    isStarted = false
-                    onResult(false, t.localizedMessage ?: "Error al iniciar CameraX GPU.")
+                    c2Control.setCaptureRequestOptions(opts)
+                } else {
+                    val pt = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
+                    val action = FocusMeteringAction.Builder(
+                        pt,
+                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                    ).disableAutoCancel().build()
+                    camera.cameraControl.startFocusAndMetering(action)
                 }
-            }, ContextCompat.getMainExecutor(activity))
+            } catch (_: Throwable) {
+            }
         }
+        return true
     }
 
     fun stopCamera() {
@@ -131,13 +336,15 @@ class NativeCameraOverlayController(
                 cameraProvider?.unbindAll()
             } catch (_: Throwable) {
             }
+            boundCamera = null
             isStarted = false
             overlayContainer.visibility = View.GONE
         }
     }
 
     fun updateBeauty(params: BeautyParams) {
-        renderer.updateBeauty(params)
+        lastParams = params
+        renderer.updateBeauty(effectiveParams(params))
     }
 
     fun setRect(
