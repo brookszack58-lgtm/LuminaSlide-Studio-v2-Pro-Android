@@ -13,8 +13,8 @@ android {
         applicationId = "com.luminaslide.studio.pro"
         minSdk = 24
         targetSdk = 35
-        versionCode = 220
-        versionName = "2.2.0"
+        versionCode = 230
+        versionName = "2.3.0"
     }
 
     signingConfigs {
@@ -54,7 +54,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("wasm", "gz", "tflite", "task")
+        noCompress += listOf("gz")
     }
 
     packaging {

@@ -313,6 +313,7 @@ class MainActivity : AppCompatActivity() {
             lower.endsWith(".woff2") -> "font/woff2"
             lower.endsWith(".woff") -> "font/woff"
             lower.endsWith(".gz") -> "application/octet-stream"
+            lower.endsWith(".task") || lower.endsWith(".tflite") -> "application/octet-stream"
             else -> "application/octet-stream"
         }
     }

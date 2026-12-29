@@ -36,6 +36,7 @@ export interface RemoteCameraCapabilities {
   bitratePreset: RemoteBitratePreset;
   torchSupported: boolean;
   torchOn: boolean;
+  remoteMicEnabled: boolean;
   exposure: NumericRangeCapability;
   zoom: NumericRangeCapability;
   focusModeSupported: boolean;
@@ -44,6 +45,26 @@ export interface RemoteCameraCapabilities {
   senderBeauty: SenderBeautyMode;
   senderColorFilter: CameraColorFilterId;
 }
+
+export interface RemoteTeleprompterState {
+  slideIndex: number;
+  totalSlides: number;
+  slideTitle: string;
+  scriptParagraphs: string[];
+  nextSlideTitle: string | null;
+  blackout: boolean;
+  recording: boolean;
+  recordingPaused: boolean;
+  recordingSec: number;
+  elapsedSec: number;
+}
+
+export type RemoteSlideNavAction =
+  | 'next'
+  | 'prev'
+  | 'blackout'
+  | 'toggleRecord'
+  | 'togglePauseRecord';
 
 export interface RemoteStreamStats {
   width: number;
@@ -57,6 +78,7 @@ export type RemoteCameraControlCommand =
   | { type: 'setQuality'; hd: boolean }
   | { type: 'setBitrate'; preset: RemoteBitratePreset }
   | { type: 'setTorch'; on: boolean }
+  | { type: 'setRemoteMic'; enabled: boolean }
   | { type: 'setExposure'; ev: number }
   | { type: 'setFocus'; mode: 'continuous' | 'manual'; distance?: number }
   | { type: 'setZoom'; zoom: number }
@@ -77,6 +99,7 @@ export interface RemoteCameraHostHandle {
   info: RemoteHostSessionInfo;
   applyManualAnswerCode: (code: string) => Promise<void>;
   sendControl: (cmd: RemoteCameraControlCommand) => boolean;
+  syncTeleprompter: (state: RemoteTeleprompterState) => boolean;
   stop: () => void;
 }
 
@@ -85,12 +108,15 @@ export interface RemoteCameraSenderHandle {
   facingMode: 'environment' | 'user';
   hd: boolean;
   bitratePreset: RemoteBitratePreset;
+  remoteMicEnabled: boolean;
   senderBeauty: SenderBeautyMode;
   senderColorFilter: CameraColorFilterId;
   getCapabilities: () => RemoteCameraCapabilities;
   switchFacingMode: (facing: 'environment' | 'user') => Promise<MediaStream>;
   setQuality: (hd: boolean) => Promise<MediaStream>;
   setBitratePreset: (preset: RemoteBitratePreset) => Promise<void>;
+  setRemoteMic: (enabled: boolean) => Promise<boolean>;
+  sendSlideAction: (action: RemoteSlideNavAction) => boolean;
   setExposure: (ev: number) => Promise<boolean>;
   setFocus: (mode: 'continuous' | 'manual', distance?: number) => Promise<boolean>;
   setZoom: (zoom: number) => Promise<boolean>;
@@ -296,8 +322,11 @@ function clampVal(v: number, min: number, max: number): number {
 
 export async function startRemoteCameraHost(callbacks: {
   onStream: (stream: MediaStream) => void;
+  onRemoteAudioStream?: (stream: MediaStream | null) => void;
   onStatusChange?: (status: 'waiting' | 'connected' | 'disconnected' | 'error', msg?: string) => void;
   onRemoteCapabilities?: (caps: RemoteCameraCapabilities) => void;
+  onRemoteSlideAction?: (action: RemoteSlideNavAction) => void;
+  onControlChannelOpen?: () => void;
   onStats?: (stats: RemoteStreamStats) => void;
 }): Promise<RemoteCameraHostHandle> {
   if (typeof RTCPeerConnection === 'undefined') {
@@ -313,6 +342,8 @@ export async function startRemoteCameraHost(callbacks: {
 
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   const transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+  // Reserve audio transceiver upfront so remote mic can toggle anytime with zero renegotiation
+  pc.addTransceiver('audio', { direction: 'recvonly' });
 
   // Prefer hardware-friendly H.264 / VP9 while preserving RTX/RED/ULPFEC/VP8
   try {
@@ -332,14 +363,20 @@ export async function startRemoteCameraHost(callbacks: {
 
   // Must be created BEFORE createOffer() so SCTP m-line is negotiated cleanly
   const controlChannel = pc.createDataChannel('cam-control', { ordered: true });
+  controlChannel.onopen = () => {
+    callbacks.onControlChannelOpen?.();
+  };
   controlChannel.onmessage = (ev) => {
     try {
       const msg = JSON.parse(String(ev.data)) as {
         kind?: string;
         capabilities?: RemoteCameraCapabilities;
+        action?: RemoteSlideNavAction;
       };
       if (msg.kind === 'state' && msg.capabilities) {
         callbacks.onRemoteCapabilities?.(msg.capabilities);
+      } else if (msg.kind === 'slideNav' && msg.action) {
+        callbacks.onRemoteSlideAction?.(msg.action);
       }
     } catch {
       // ignore malformed control payloads
@@ -350,6 +387,16 @@ export async function startRemoteCameraHost(callbacks: {
     if (closed || controlChannel.readyState !== 'open') return false;
     try {
       controlChannel.send(JSON.stringify(cmd));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const syncTeleprompter = (state: RemoteTeleprompterState): boolean => {
+    if (closed || controlChannel.readyState !== 'open') return false;
+    try {
+      controlChannel.send(JSON.stringify({ type: 'teleprompterSync', payload: state }));
       return true;
     } catch {
       return false;
@@ -395,9 +442,13 @@ export async function startRemoteCameraHost(callbacks: {
   };
 
   pc.ontrack = (ev) => {
-    const stream = ev.streams?.[0] ?? new MediaStream([ev.track]);
+    if (ev.track.kind === 'audio') {
+      callbacks.onRemoteAudioStream?.(new MediaStream([ev.track]));
+      return;
+    }
+    const videoOnlyStream = new MediaStream([ev.track]);
     callbacks.onStatusChange?.('connected');
-    callbacks.onStream(stream);
+    callbacks.onStream(videoOnlyStream);
     startStatsPolling();
   };
 
@@ -411,6 +462,7 @@ export async function startRemoteCameraHost(callbacks: {
       pc.connectionState === 'failed' ||
       pc.connectionState === 'closed'
     ) {
+      callbacks.onRemoteAudioStream?.(null);
       callbacks.onStatusChange?.('disconnected', 'Se perdió la conexión con el otro teléfono.');
     }
   };
@@ -426,6 +478,7 @@ export async function startRemoteCameraHost(callbacks: {
       window.clearInterval(statsTimer);
       statsTimer = null;
     }
+    callbacks.onRemoteAudioStream?.(null);
     try {
       controlChannel.close();
     } catch {
@@ -490,6 +543,7 @@ export async function startRemoteCameraHost(callbacks: {
       },
       applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
       sendControl,
+      syncTeleprompter,
       stop,
     };
   }
@@ -525,6 +579,7 @@ export async function startRemoteCameraHost(callbacks: {
           info: { mode: 'web-room', qrPayload, qrSvg, room },
           applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
           sendControl,
+          syncTeleprompter,
           stop,
         };
       }
@@ -546,6 +601,7 @@ export async function startRemoteCameraHost(callbacks: {
     },
     applyManualAnswerCode: async (code: string) => applyAnswerSdp(decodeSdpToken(code)),
     sendControl,
+    syncTeleprompter,
     stop,
   };
 }
@@ -557,6 +613,7 @@ export async function connectRemoteCameraSender(options: {
   bitratePreset?: RemoteBitratePreset;
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected' | 'error', msg?: string) => void;
   onCapabilitiesChange?: (caps: RemoteCameraCapabilities) => void;
+  onTeleprompterUpdate?: (state: RemoteTeleprompterState) => void;
   onStreamUpdated?: (stream: MediaStream) => void;
   onStats?: (stats: RemoteStreamStats) => void;
 }): Promise<RemoteCameraSenderHandle> {
@@ -571,6 +628,7 @@ export async function connectRemoteCameraSender(options: {
   let currentHd = options.hd ?? true;
   let currentBitratePreset: RemoteBitratePreset = options.bitratePreset ?? 'ultra';
   let currentTorchOn = false;
+  let currentRemoteMicEnabled = false;
   let currentSenderBeauty: SenderBeautyMode = 'off';
   let currentSenderFilter: CameraColorFilterId = 'none';
   let currentFocusMode: 'continuous' | 'manual' = 'continuous';
@@ -582,6 +640,8 @@ export async function connectRemoteCameraSender(options: {
   let lastBytes = 0;
   let lastTs = 0;
   let controlChannel: RTCDataChannel | null = null;
+  let audioSender: RTCRtpSender | null = null;
+  let remoteMicStream: MediaStream | null = null;
 
   // Sender-side optional B612 + color filter GPU pipeline
   let beautyRenderer: WebGLBeautyRenderer | null = null;
@@ -709,6 +769,7 @@ export async function connectRemoteCameraSender(options: {
       bitratePreset: currentBitratePreset,
       torchSupported: Boolean(caps.torch && currentFacing === 'environment'),
       torchOn: currentTorchOn,
+      remoteMicEnabled: currentRemoteMicEnabled,
       exposure,
       zoom,
       focusModeSupported,
@@ -979,6 +1040,61 @@ export async function connectRemoteCameraSender(options: {
     }
   };
 
+  const setRemoteMic = async (enabled: boolean): Promise<boolean> => {
+    if (!enabled) {
+      try {
+        await audioSender?.replaceTrack(null);
+      } catch {
+        // ignore
+      }
+      remoteMicStream?.getTracks().forEach((t) => t.stop());
+      remoteMicStream = null;
+      currentRemoteMicEnabled = false;
+      pushStateToHostAndUi();
+      return true;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || !audioSender) {
+      return false;
+    }
+
+    try {
+      const mic = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      const track = mic.getAudioTracks()[0];
+      if (!track) {
+        mic.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      await audioSender.replaceTrack(track);
+      remoteMicStream?.getTracks().forEach((t) => t.stop());
+      remoteMicStream = mic;
+      currentRemoteMicEnabled = true;
+      pushStateToHostAndUi();
+      return true;
+    } catch {
+      currentRemoteMicEnabled = false;
+      pushStateToHostAndUi();
+      return false;
+    }
+  };
+
+  const sendSlideAction = (action: RemoteSlideNavAction): boolean => {
+    if (closed || !controlChannel || controlChannel.readyState !== 'open') return false;
+    try {
+      controlChannel.send(JSON.stringify({ kind: 'slideNav', action }));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const executeRemoteCommand = (cmd: RemoteCameraControlCommand) => {
     if (closed) return;
     switch (cmd.type) {
@@ -993,6 +1109,9 @@ export async function connectRemoteCameraSender(options: {
         break;
       case 'setTorch':
         void toggleTorch(Boolean(cmd.on));
+        break;
+      case 'setRemoteMic':
+        void setRemoteMic(Boolean(cmd.enabled));
         break;
       case 'setExposure':
         void setExposure(cmd.ev);
@@ -1017,9 +1136,13 @@ export async function connectRemoteCameraSender(options: {
     };
     ev.channel.onmessage = (msgEv) => {
       try {
-        const cmd = JSON.parse(String(msgEv.data)) as RemoteCameraControlCommand;
-        if (cmd && typeof cmd.type === 'string') {
-          executeRemoteCommand(cmd);
+        const msg = JSON.parse(String(msgEv.data)) as
+          | (RemoteCameraControlCommand & { payload?: unknown })
+          | { type: 'teleprompterSync'; payload: RemoteTeleprompterState };
+        if (msg && msg.type === 'teleprompterSync' && 'payload' in msg && msg.payload) {
+          options.onTeleprompterUpdate?.(msg.payload as RemoteTeleprompterState);
+        } else if (msg && typeof msg.type === 'string') {
+          executeRemoteCommand(msg as RemoteCameraControlCommand);
         }
       } catch {
         // ignore invalid remote command
@@ -1082,6 +1205,13 @@ export async function connectRemoteCameraSender(options: {
   };
 
   await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+  const audioTransceiver = pc
+    .getTransceivers()
+    .find((t) => t.receiver.track?.kind === 'audio');
+  if (audioTransceiver) {
+    audioTransceiver.direction = 'sendonly';
+    audioSender = audioTransceiver.sender;
+  }
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
   await waitForIceGathering(pc, 2200);
@@ -1136,6 +1266,9 @@ export async function connectRemoteCameraSender(options: {
     get bitratePreset() {
       return currentBitratePreset;
     },
+    get remoteMicEnabled() {
+      return currentRemoteMicEnabled;
+    },
     get senderBeauty() {
       return currentSenderBeauty;
     },
@@ -1146,6 +1279,8 @@ export async function connectRemoteCameraSender(options: {
     switchFacingMode: (facing) => swapStream(facing, currentHd),
     setQuality: (hd) => swapStream(currentFacing, hd),
     setBitratePreset,
+    setRemoteMic,
+    sendSlideAction,
     setExposure,
     setFocus,
     setZoom,
@@ -1167,6 +1302,8 @@ export async function connectRemoteCameraSender(options: {
         beautyVideoEl.remove();
         beautyVideoEl = null;
       }
+      remoteMicStream?.getTracks().forEach((t) => t.stop());
+      remoteMicStream = null;
       rawStream.getTracks().forEach((t) => t.stop());
       try {
         controlChannel?.close();

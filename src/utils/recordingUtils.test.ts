@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {
   BEAUTY_PRESETS,
   buildBaseColorFilter,
+  computeAutoFrameTarget,
   computeFacecamRect,
+  DEFAULT_AUTO_FRAME_STATE,
   DEFAULT_FACECAM_CONFIG,
   resolveCameraPerformanceProfile,
   smoothLandmarksEMA,
+  stepAutoFrameState,
 } from './cameraBeauty';
 import { patchWebmBufferDuration } from './webmDuration';
 import {
@@ -14,6 +17,7 @@ import {
   generateQrSvg,
   parseRemoteCameraPairingPayload,
 } from './qrCode';
+import { pickSupportedMime } from '../services/videoRecorder';
 
 test('computeFacecamRect places circle, card, and wide overlays inside 16:9 canvas bounds', () => {
   const rCircle = computeFacecamRect(1280, 720, {
@@ -255,3 +259,62 @@ test('v2.2.0 WebRTC Pro bitrate ladder reaches 7.5 Mbps and prioritizes H.264/VP
     ['video/H264', 'video/VP9', 'video/VP8', 'video/rtx', 'video/red']
   );
 });
+
+test('v2.3.0 Center Stage auto-framing defaults off, clamps extreme faces, and smooths with deadzone', () => {
+  assert.equal(DEFAULT_FACECAM_CONFIG.autoFrame, false);
+  assert.deepEqual(DEFAULT_AUTO_FRAME_STATE, { cx: 0.5, cy: 0.5, zoom: 1 });
+  assert.deepEqual(computeAutoFrameTarget(null, true), { cx: 0.5, cy: 0.5, zoom: 1 });
+
+  const makeLandmarks = (x: number, y: number, h: number) => {
+    const arr = Array.from({ length: 468 }, () => ({ x, y }));
+    arr[1] = { x, y };
+    arr[10] = { x, y: y - h / 2 };
+    arr[152] = { x, y: y + h / 2 };
+    arr[234] = { x: x - h * 0.35, y };
+    arr[454] = { x: x + h * 0.35, y };
+    return arr;
+  };
+
+  const disabled = computeAutoFrameTarget(makeLandmarks(0.1, 0.1, 0.2), false);
+  assert.deepEqual(disabled, { cx: 0.5, cy: 0.5, zoom: 1 });
+
+  const corner = computeAutoFrameTarget(makeLandmarks(0.02, 0.02, 0.2), true);
+  assert.ok(corner.zoom >= 1.08 && corner.zoom <= 1.58);
+  const halfSpan = 0.5 / corner.zoom;
+  assert.ok(corner.cx >= halfSpan - 1e-9 && corner.cx <= 1 - halfSpan + 1e-9);
+  assert.ok(corner.cy >= halfSpan - 1e-9 && corner.cy <= 1 - halfSpan + 1e-9);
+
+  // Deadzone preserves previous state for tiny deltas
+  const prev = { cx: 0.5, cy: 0.5, zoom: 1.2 };
+  const tiny = stepAutoFrameState(prev, { cx: 0.502, cy: 0.499, zoom: 1.201 }, 0.1);
+  assert.deepEqual(tiny, prev);
+
+  // Larger delta eases smoothly between prev and target
+  const eased = stepAutoFrameState(prev, { cx: 0.6, cy: 0.5, zoom: 1.4 }, 0.25);
+  assert.ok(eased.cx > prev.cx && eased.cx < 0.6);
+  assert.ok(eased.zoom > prev.zoom && eased.zoom < 1.4);
+});
+
+test('v2.3.0 pickSupportedMime prefers MP4 H.264/AAC and falls back cleanly to WebM', () => {
+  const mp4Mime = pickSupportedMime(
+    true,
+    true,
+    (m) => m === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' || m === 'video/webm;codecs=vp9,opus'
+  );
+  assert.equal(mp4Mime, 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+
+  const webmFallback = pickSupportedMime(
+    true,
+    true,
+    (m) => m === 'video/webm;codecs=vp9,opus'
+  );
+  assert.equal(webmFallback, 'video/webm;codecs=vp9,opus');
+
+  const noAudioMp4 = pickSupportedMime(
+    false,
+    true,
+    (m) => m === 'video/mp4;codecs=avc1.42E01E'
+  );
+  assert.equal(noAudioMp4, 'video/mp4;codecs=avc1.42E01E');
+});
+

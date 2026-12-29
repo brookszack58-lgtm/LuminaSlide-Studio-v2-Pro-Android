@@ -14,6 +14,7 @@ import { injectWebmDuration } from '../utils/webmDuration';
 import { saveBlobCrossPlatform } from '../utils/nativeBridge';
 
 export type RecordingSourceMode = 'stage' | 'screen';
+export type RecordingAudioSource = 'local' | 'remote' | 'both' | 'none';
 
 export interface LiveStrokeFrame {
   color: string;
@@ -34,6 +35,7 @@ export interface LiveRecordingFrameState {
   strokes: LiveStrokeFrame[];
   facecamVideo: HTMLVideoElement | null;
   facecamConfig: FacecamConfig;
+  isRemoteFacecam?: boolean;
 }
 
 export interface CompletedRecording {
@@ -51,34 +53,52 @@ export interface CompletedRecording {
 
 export interface LiveStudioRecordingHandle {
   stop: () => Promise<CompletedRecording>;
+  pause: () => void;
+  resume: () => void;
+  isPaused: () => boolean;
   getElapsedMs: () => number;
   /** Live normalized voice/audio VU meter level 0..1 */
   getAudioLevel: () => number;
   hasMicAudio: boolean;
   hasSystemAudio: boolean;
+  audioSourceUsed: RecordingAudioSource;
   micWarning: string | null;
   mode: RecordingSourceMode;
 }
 
-function pickSupportedMime(withAudio: boolean): string {
-  const candidates = withAudio
+export function pickSupportedMime(
+  withAudio: boolean,
+  preferMp4 = true,
+  isSupportedFn?: (mime: string) => boolean
+): string {
+  const check =
+    isSupportedFn ??
+    ((mime: string) =>
+      typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime));
+
+  const mp4Candidates = withAudio
     ? [
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm;codecs=h264,opus',
-        'video/webm',
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4;codecs=avc1,mp4a.40.2',
         'video/mp4',
       ]
-    : [
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
+    : ['video/mp4;codecs=avc1.42E01E', 'video/mp4'];
+
+  const webmCandidates = withAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm;codecs=vp8,opus',
         'video/webm',
-        'video/mp4',
-      ];
+      ]
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=h264', 'video/webm;codecs=vp8', 'video/webm'];
+
+  const candidates = preferMp4
+    ? [...mp4Candidates, ...webmCandidates]
+    : [...webmCandidates, ...mp4Candidates];
 
   for (const mime of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+    if (check(mime)) {
       return mime;
     }
   }
@@ -287,17 +307,20 @@ export interface StartLiveStudioRecordingOptions {
   projectName: string;
   mode: RecordingSourceMode;
   includeMic: boolean;
+  audioSource?: RecordingAudioSource;
+  remoteAudioStream?: MediaStream | null;
+  preferMp4?: boolean;
   getFrameState: () => LiveRecordingFrameState;
   onExternalStop?: () => void;
 }
 
 /**
  * Starts a reliable 1280×720 30fps live studio recording:
- * - Continuously paints frames into a dedicated compositor canvas (fixes 0s / blank WebM bugs)
+ * - Prefers MP4 (H.264/AAC) ready for WhatsApp & social media, falling back to WebM
  * - Supports Clean 16:9 Presentation Stage OR Screen/Tab capture (`getDisplayMedia`)
- * - Composites the live beautified Facecam PiP overlay into the video
- * - Mixes Microphone voice (+ optional Tab/System audio) via Web Audio API with live VU meter
- * - Injects accurate EBML Duration into WebM output so all players display real minutes:seconds
+ * - Composites the live beautified Facecam PiP overlay (including Center Stage & remote 1080p)
+ * - Mixes local and/or remote phone microphone through a broadcast voice compressor chain
+ * - Supports true Pause / Resume with accurate active duration tracking
  */
 export async function startLiveStudioRecording(
   options: StartLiveStudioRecordingOptions
@@ -320,6 +343,7 @@ export async function startLiveStudioRecording(
   let displayVideo: HTMLVideoElement | null = null;
   let micStream: MediaStream | null = null;
   let hasMicAudio = false;
+  let hasRemoteMicAudio = false;
   let hasSystemAudio = false;
   let micWarning: string | null = null;
 
@@ -366,10 +390,29 @@ export async function startLiveStudioRecording(
     }
   }
 
-  // 2) Capture microphone audio if requested
-  if (options.includeMic) {
+  // 2) Resolve requested audio source (local / remote / both / none)
+  let requestedSource: RecordingAudioSource =
+    options.audioSource ?? (options.includeMic ? 'local' : 'none');
+
+  const remoteAudioTracks =
+    options.remoteAudioStream?.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
+  const remoteAvailable = remoteAudioTracks.length > 0;
+
+  if (requestedSource === 'remote' && !remoteAvailable) {
+    micWarning = 'El micrófono del teléfono remoto no está activo; usando micrófono local.';
+    requestedSource = 'local';
+  } else if (requestedSource === 'both' && !remoteAvailable) {
+    micWarning = 'Micrófono remoto inactivo; grabando solo con micrófono local.';
+    requestedSource = 'local';
+  }
+
+  const wantsLocalMic = requestedSource === 'local' || requestedSource === 'both';
+  const wantsRemoteMic = (requestedSource === 'remote' || requestedSource === 'both') && remoteAvailable;
+
+  if (wantsLocalMic) {
     if (!navigator.mediaDevices?.getUserMedia) {
-      micWarning = 'El navegador no soporta captura de micrófono. Se grabará solo video.';
+      micWarning =
+        micWarning || 'El navegador no soporta captura de micrófono. Se grabará solo video.';
     } else {
       try {
         micStream = await navigator.mediaDevices.getUserMedia({
@@ -384,17 +427,30 @@ export async function startLiveStudioRecording(
       } catch (err) {
         hasMicAudio = false;
         if (err instanceof DOMException && err.name === 'NotAllowedError') {
-          micWarning = 'Permiso de micrófono denegado. Se grabará sin tu voz.';
+          micWarning = 'Permiso de micrófono denegado. Se grabará sin tu voz local.';
         } else if (err instanceof DOMException && err.name === 'NotFoundError') {
-          micWarning = 'No se encontró un micrófono conectado. Se grabará solo video.';
+          micWarning = 'No se encontró un micrófono conectado.';
         } else {
-          micWarning = 'No se pudo activar el micrófono. Se grabará solo video.';
+          micWarning = 'No se pudo activar el micrófono local.';
         }
       }
     }
   }
 
-  // 3) Set up Web Audio mixer + live VU analyser
+  if (wantsRemoteMic) {
+    hasRemoteMicAudio = remoteAudioTracks.length > 0;
+  }
+
+  const audioSourceUsed: RecordingAudioSource =
+    hasMicAudio && hasRemoteMicAudio
+      ? 'both'
+      : hasRemoteMicAudio
+        ? 'remote'
+        : hasMicAudio
+          ? 'local'
+          : 'none';
+
+  // 3) Set up Web Audio mixer + broadcast voice processing chain + live VU analyser
   let audioCtx: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
@@ -402,7 +458,7 @@ export async function startLiveStudioRecording(
 
   const displayAudioTracks = displayStream?.getAudioTracks() || [];
   hasSystemAudio = displayAudioTracks.length > 0;
-  const hasAnyAudio = hasMicAudio || hasSystemAudio;
+  const hasAnyAudio = hasMicAudio || hasRemoteMicAudio || hasSystemAudio;
 
   if (hasAnyAudio && typeof AudioContext !== 'undefined') {
     try {
@@ -416,13 +472,35 @@ export async function startLiveStudioRecording(
       analyser.smoothingTimeConstant = 0.72;
       analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
+      // Broadcast voice processing chain (removes rumble, levels speaking volume cleanly)
+      const highpass = audioCtx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 85;
+
+      const compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -22;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.18;
+
+      const makeupGain = audioCtx.createGain();
+      makeupGain.gain.value = 1.25;
+
+      highpass.connect(compressor);
+      compressor.connect(makeupGain);
+      makeupGain.connect(analyser);
+      makeupGain.connect(audioDest);
+
       if (micStream && hasMicAudio) {
         const micSource = audioCtx.createMediaStreamSource(micStream);
-        const micGain = audioCtx.createGain();
-        micGain.gain.value = 1.15;
-        micSource.connect(micGain);
-        micGain.connect(analyser);
-        micGain.connect(audioDest);
+        micSource.connect(highpass);
+      }
+
+      if (wantsRemoteMic && hasRemoteMicAudio) {
+        const remoteStreamOnly = new MediaStream(remoteAudioTracks);
+        const remoteSource = audioCtx.createMediaStreamSource(remoteStreamOnly);
+        remoteSource.connect(highpass);
       }
 
       if (displayStream && hasSystemAudio) {
@@ -446,6 +524,9 @@ export async function startLiveStudioRecording(
   let camScale = 1;
   let camTx = 0;
   let camTy = 0;
+  let paused = false;
+  let pausedAtMs = 0;
+  let pausedAccumMs = 0;
   const beautyBuffers = createBeautyScratchBuffers();
 
   const paintFrame = () => {
@@ -516,7 +597,11 @@ export async function startLiveStudioRecording(
       state.facecamVideo.readyState >= 2
     ) {
       const rect = computeFacecamRect(width, height, state.facecamConfig);
-      const processed = aiCameraEngine.processFrame(state.facecamVideo, state.facecamConfig);
+      const processed = aiCameraEngine.processFrame(
+        state.facecamVideo,
+        state.facecamConfig,
+        Boolean(state.isRemoteFacecam)
+      );
       if (processed) {
         drawProcessedFacecamToContext(ctx, processed, rect, {
           transparentCutout: state.facecamConfig.virtualBg.mode === 'transparent',
@@ -545,6 +630,8 @@ export async function startLiveStudioRecording(
 
   if (audioDest && audioDest.stream.getAudioTracks().length > 0) {
     audioDest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+  } else if (wantsRemoteMic && remoteAudioTracks.length > 0) {
+    combinedStream.addTrack(remoteAudioTracks[0]);
   } else if (micStream && hasMicAudio) {
     micStream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
   } else if (displayAudioTracks.length > 0) {
@@ -552,13 +639,13 @@ export async function startLiveStudioRecording(
   }
 
   const hasAudioTrack = combinedStream.getAudioTracks().length > 0;
-  const preferredMime = pickSupportedMime(hasAudioTrack);
+  const preferredMime = pickSupportedMime(hasAudioTrack, options.preferMp4 ?? true);
 
   let recorder: MediaRecorder;
   try {
     const recOpts: MediaRecorderOptions = {
-      videoBitsPerSecond: 4_500_000,
-      audioBitsPerSecond: hasAudioTrack ? 128_000 : undefined,
+      videoBitsPerSecond: 7_500_000,
+      audioBitsPerSecond: hasAudioTrack ? 160_000 : undefined,
     };
     if (preferredMime) recOpts.mimeType = preferredMime;
     recorder = new MediaRecorder(combinedStream, recOpts);
@@ -573,10 +660,42 @@ export async function startLiveStudioRecording(
     }
   };
 
-  // Start continuous 30fps paint loop
-  const frameIntervalId = window.setInterval(paintFrame, 33);
+  // Start continuous 30fps paint loop (skips frames while paused)
+  const frameIntervalId = window.setInterval(() => {
+    if (!paused) paintFrame();
+  }, 33);
   const startedAt = performance.now();
   recorder.start(250);
+
+  const getElapsedMs = () => {
+    const refNow = paused ? pausedAtMs : performance.now();
+    return Math.max(0, refNow - startedAt - pausedAccumMs);
+  };
+
+  const pause = () => {
+    if (paused || recorder.state !== 'recording') return;
+    paused = true;
+    pausedAtMs = performance.now();
+    try {
+      recorder.pause();
+    } catch {
+      // ignore if browser doesn't support MediaRecorder.pause
+    }
+  };
+
+  const resume = () => {
+    if (!paused) return;
+    pausedAccumMs += Math.max(0, performance.now() - pausedAtMs);
+    paused = false;
+    pausedAtMs = 0;
+    try {
+      if (recorder.state === 'paused') {
+        recorder.resume();
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   let stopPromise: Promise<CompletedRecording> | null = null;
 
@@ -597,7 +716,12 @@ export async function startLiveStudioRecording(
     if (stopPromise) return stopPromise;
 
     stopPromise = new Promise<CompletedRecording>((resolve) => {
-      const durationMs = Math.max(500, Math.round(performance.now() - startedAt));
+      if (paused && pausedAtMs > 0) {
+        pausedAccumMs += Math.max(0, performance.now() - pausedAtMs);
+        paused = false;
+        pausedAtMs = 0;
+      }
+      const durationMs = Math.max(500, Math.round(performance.now() - startedAt - pausedAccumMs));
 
       const finalize = async () => {
         cleanupResources();
@@ -617,7 +741,7 @@ export async function startLiveStudioRecording(
           mimeType: actualMime,
           fileExt,
           hasAudio: hasAudioTrack,
-          hasMicAudio,
+          hasMicAudio: hasMicAudio || hasRemoteMicAudio,
           hasSystemAudio,
           mode: options.mode,
           fileName,
@@ -630,7 +754,7 @@ export async function startLiveStudioRecording(
 
       try {
         paintFrame();
-        if (recorder.state === 'recording') {
+        if (recorder.state === 'recording' || recorder.state === 'paused') {
           try {
             recorder.requestData();
           } catch {
@@ -662,10 +786,14 @@ export async function startLiveStudioRecording(
 
   return {
     stop,
-    getElapsedMs: () => Math.max(0, performance.now() - startedAt),
+    pause,
+    resume,
+    isPaused: () => paused,
+    getElapsedMs,
     getAudioLevel,
-    hasMicAudio,
+    hasMicAudio: hasMicAudio || hasRemoteMicAudio,
     hasSystemAudio,
+    audioSourceUsed,
     micWarning,
     mode: options.mode,
   };

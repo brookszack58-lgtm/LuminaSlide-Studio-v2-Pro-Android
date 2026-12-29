@@ -4,8 +4,12 @@ import {
   ImageSegmenter,
 } from '@mediapipe/tasks-vision';
 import {
+  DEFAULT_AUTO_FRAME_STATE,
+  computeAutoFrameTarget,
   resolveCameraPerformanceProfile,
   smoothLandmarksEMA,
+  stepAutoFrameState,
+  type AutoFrameState,
   type FacecamConfig,
   type NormalizedLandmark2D,
 } from '../utils/cameraBeauty';
@@ -20,13 +24,19 @@ export interface AICameraStatusSnapshot {
   segmenterStatus: AIEngineStatus;
   effectiveMode: 'fluid' | 'ultra';
   avgFrameMs: number;
+  offlineModelsReady: boolean;
 }
 
-const MEDIAPIPE_WASM_URL =
+const LOCAL_MEDIAPIPE_WASM_URL = './mediapipe/wasm';
+const CDN_MEDIAPIPE_WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
-const FACE_LANDMARKER_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+const FACE_LANDMARKER_MODELS = [
+  './mediapipe/models/face_landmarker.task',
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+];
 const SELFIE_SEGMENTER_MODELS = [
+  './mediapipe/models/selfie_segmenter_landscape.tflite',
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite',
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
 ];
@@ -97,12 +107,14 @@ function fillFeatheredPoly(
 /**
  * Shared real-time AI + GPU WebGL Camera Engine.
  * Runs MediaPipe FaceLandmarker (468 points), SelfieSegmenter (body cutout),
- * and our GLSL Frequency-Separation Skin-Retouching + Virtual Studio Background shader
- * ONCE per frame so stage preview, studio popover, and 30fps recording stay 100% synced.
+ * Center Stage smart face auto-framing, and our GLSL Frequency-Separation Skin-Retouching
+ * + Virtual Studio Background shader ONCE per frame. Loads bundled offline assets first.
  */
 class AICameraStudioEngine {
   private renderer: WebGLBeautyRenderer | null = null;
-  private visionResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
+  private localResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
+  private cdnResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
+  private offlineModelsReady = false;
 
   private faceLandmarker: FaceLandmarker | null = null;
   private faceMeshStatus: AIEngineStatus = 'idle';
@@ -117,6 +129,8 @@ class AICameraStudioEngine {
   private hasFaceMask = false;
   private smoothedLandmarks: NormalizedLandmark2D[] | null = null;
   private missedFaceFrames = 0;
+  private lastFaceSeenAt = 0;
+  private autoFrameState: AutoFrameState = { ...DEFAULT_AUTO_FRAME_STATE };
 
   private personMaskData: Uint8Array | null = null;
   private personMaskWidth = 0;
@@ -139,10 +153,15 @@ class AICameraStudioEngine {
   private listeners = new Set<(snap: AICameraStatusSnapshot) => void>();
 
   constructor() {
-    this.faceMaskCanvas = document.createElement('canvas');
-    this.faceMaskCanvas.width = 128;
-    this.faceMaskCanvas.height = 72;
-    this.faceMaskCtx = this.faceMaskCanvas.getContext('2d');
+    if (typeof document !== 'undefined') {
+      this.faceMaskCanvas = document.createElement('canvas');
+      this.faceMaskCanvas.width = 128;
+      this.faceMaskCanvas.height = 72;
+      this.faceMaskCtx = this.faceMaskCanvas.getContext('2d');
+    } else {
+      this.faceMaskCanvas = null as unknown as HTMLCanvasElement;
+      this.faceMaskCtx = null;
+    }
   }
 
   private ensureRenderer(): WebGLBeautyRenderer {
@@ -160,6 +179,7 @@ class AICameraStudioEngine {
       segmenterStatus: this.segmenterStatus,
       effectiveMode: this.effectiveMode,
       avgFrameMs: Math.round(this.avgFrameMs * 10) / 10,
+      offlineModelsReady: this.offlineModelsReady,
     };
   }
 
@@ -176,11 +196,17 @@ class AICameraStudioEngine {
     this.listeners.forEach((fn) => fn(snap));
   }
 
-  private getVisionResolver() {
-    if (!this.visionResolverPromise) {
-      this.visionResolverPromise = FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+  private getVisionResolver(source: 'local' | 'cdn') {
+    if (source === 'local') {
+      if (!this.localResolverPromise) {
+        this.localResolverPromise = FilesetResolver.forVisionTasks(LOCAL_MEDIAPIPE_WASM_URL);
+      }
+      return this.localResolverPromise;
     }
-    return this.visionResolverPromise;
+    if (!this.cdnResolverPromise) {
+      this.cdnResolverPromise = FilesetResolver.forVisionTasks(CDN_MEDIAPIPE_WASM_URL);
+    }
+    return this.cdnResolverPromise;
   }
 
   public ensureFaceLandmarkerLoaded() {
@@ -192,31 +218,52 @@ class AICameraStudioEngine {
 
     this.faceLoadingPromise = (async () => {
       try {
-        const vision = await this.getVisionResolver();
-        try {
-          this.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: FACE_LANDMARKER_MODEL,
-              delegate: 'GPU',
-            },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-            minFaceDetectionConfidence: 0.45,
-            minFacePresenceConfidence: 0.45,
-            minTrackingConfidence: 0.45,
-          });
-        } catch {
-          // Retry with CPU delegate if WebGL delegate isn't supported
-          this.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: FACE_LANDMARKER_MODEL,
-              delegate: 'CPU',
-            },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-          });
+        let created: FaceLandmarker | null = null;
+        for (const wasmSource of ['local', 'cdn'] as const) {
+          let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+          try {
+            vision = await this.getVisionResolver(wasmSource);
+          } catch {
+            continue;
+          }
+          const candidateModels =
+            wasmSource === 'local'
+              ? FACE_LANDMARKER_MODELS.filter((u) => u.startsWith('./'))
+              : FACE_LANDMARKER_MODELS.filter((u) => !u.startsWith('./'));
+          for (const modelUrl of candidateModels) {
+            for (const delegate of ['GPU', 'CPU'] as const) {
+              try {
+                created = await FaceLandmarker.createFromOptions(vision, {
+                  baseOptions: {
+                    modelAssetPath: modelUrl,
+                    delegate,
+                  },
+                  runningMode: 'VIDEO',
+                  numFaces: 1,
+                  minFaceDetectionConfidence: 0.45,
+                  minFacePresenceConfidence: 0.45,
+                  minTrackingConfidence: 0.45,
+                });
+                if (created) {
+                  if (wasmSource === 'local' && modelUrl.startsWith('./')) {
+                    this.offlineModelsReady = true;
+                  }
+                  break;
+                }
+              } catch {
+                // try next delegate / model / resolver
+              }
+            }
+            if (created) break;
+          }
+          if (created) break;
         }
-        this.faceMeshStatus = 'ready';
+        if (created) {
+          this.faceLandmarker = created;
+          this.faceMeshStatus = 'ready';
+        } else {
+          this.faceMeshStatus = 'fallback';
+        }
       } catch {
         this.faceMeshStatus = 'fallback';
       } finally {
@@ -235,24 +282,41 @@ class AICameraStudioEngine {
 
     this.segmenterLoadingPromise = (async () => {
       try {
-        const vision = await this.getVisionResolver();
         let created: ImageSegmenter | null = null;
-        for (const modelUrl of SELFIE_SEGMENTER_MODELS) {
-          for (const delegate of ['GPU', 'CPU'] as const) {
-            try {
-              created = await ImageSegmenter.createFromOptions(vision, {
-                baseOptions: {
-                  modelAssetPath: modelUrl,
-                  delegate,
-                },
-                runningMode: 'VIDEO',
-                outputCategoryMask: false,
-                outputConfidenceMasks: true,
-              });
-              if (created) break;
-            } catch {
-              // try next delegate / model
+        for (const wasmSource of ['local', 'cdn'] as const) {
+          let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+          try {
+            vision = await this.getVisionResolver(wasmSource);
+          } catch {
+            continue;
+          }
+          const candidateModels =
+            wasmSource === 'local'
+              ? SELFIE_SEGMENTER_MODELS.filter((u) => u.startsWith('./'))
+              : SELFIE_SEGMENTER_MODELS.filter((u) => !u.startsWith('./'));
+          for (const modelUrl of candidateModels) {
+            for (const delegate of ['GPU', 'CPU'] as const) {
+              try {
+                created = await ImageSegmenter.createFromOptions(vision, {
+                  baseOptions: {
+                    modelAssetPath: modelUrl,
+                    delegate,
+                  },
+                  runningMode: 'VIDEO',
+                  outputCategoryMask: false,
+                  outputConfidenceMasks: true,
+                });
+                if (created) {
+                  if (wasmSource === 'local' && modelUrl.startsWith('./')) {
+                    this.offlineModelsReady = true;
+                  }
+                  break;
+                }
+              } catch {
+                // try next delegate / model / resolver
+              }
             }
+            if (created) break;
           }
           if (created) break;
         }
@@ -522,7 +586,8 @@ class AICameraStudioEngine {
       config.beauty.rosyBlush > 0 ||
       config.beauty.lowLightDenoise > 0 ||
       config.beauty.colorFilter !== 'none';
-    if (beautyActive) {
+    const needsFaceMesh = beautyActive || Boolean(config.autoFrame);
+    if (needsFaceMesh) {
       this.ensureFaceLandmarkerLoaded();
     }
 
@@ -544,12 +609,32 @@ class AICameraStudioEngine {
     }
     if (
       !ranAiThisFrame &&
-      beautyActive &&
+      needsFaceMesh &&
       this.faceLandmarker &&
       now - this.lastFaceDetectAt >= profile.faceDetectIntervalMs
     ) {
       this.lastFaceDetectAt = now;
       this.updateFaceMask(video, tsMs);
+    }
+
+    // Update Center Stage smart face auto-framing
+    if (config.autoFrame) {
+      let target: AutoFrameState | null = null;
+      if (this.smoothedLandmarks) {
+        this.lastFaceSeenAt = now;
+        target = computeAutoFrameTarget(this.smoothedLandmarks, true);
+      } else if (now - this.lastFaceSeenAt > 1800) {
+        target = DEFAULT_AUTO_FRAME_STATE;
+      }
+      if (target) {
+        this.autoFrameState = stepAutoFrameState(this.autoFrameState, target, 0.09);
+      }
+    } else {
+      this.autoFrameState = stepAutoFrameState(
+        this.autoFrameState,
+        DEFAULT_AUTO_FRAME_STATE,
+        0.22
+      );
     }
 
     // Resolve background image & ambient light-wrap tint
@@ -580,6 +665,8 @@ class AICameraStudioEngine {
       bgBlur: config.virtualBg.bgBlur,
       edgeSoftness: config.virtualBg.edgeSoftness,
       ambientTint,
+      cropCenter: [this.autoFrameState.cx, this.autoFrameState.cy],
+      cropZoom: this.autoFrameState.zoom,
     });
 
     const elapsed = performance.now() - startMs;

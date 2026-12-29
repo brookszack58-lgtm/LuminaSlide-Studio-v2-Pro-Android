@@ -2,10 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  EyeOff,
+  FileText,
   Flashlight,
   FlipHorizontal2,
   Focus,
   Loader2,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
   QrCode,
   Radio,
   RefreshCw,
@@ -23,9 +32,12 @@ import {
   type RemoteBitratePreset,
   type RemoteCameraCapabilities,
   type RemoteCameraSenderHandle,
+  type RemoteSlideNavAction,
   type RemoteStreamStats,
+  type RemoteTeleprompterState,
   type SenderBeautyMode,
 } from '../services/remoteCameraRtc';
+import { SCRIPT_CUES, formatDuration } from '../types/studio';
 import {
   CAMERA_COLOR_FILTERS,
   type CameraColorFilterId,
@@ -59,6 +71,36 @@ const SENDER_BEAUTY_OPTIONS: Array<{ id: SenderBeautyMode; label: string }> = [
   { id: 'b612-soft', label: 'B612 Suave' },
 ];
 
+const TeleprompterTextLine: React.FC<{ text: string; fontSize: number }> = ({
+  text,
+  fontSize,
+}) => {
+  const parts = text.split(/(\[[^\]]+\])/g);
+  return (
+    <p className="leading-snug text-[#F8FAFC] select-none" style={{ fontSize: `${fontSize}px` }}>
+      {parts.map((part, i) => {
+        if (part.startsWith('[') && part.endsWith(']')) {
+          const match = SCRIPT_CUES.find((c) => c.tag.toLowerCase() === part.toLowerCase());
+          return (
+            <span
+              key={i}
+              style={{
+                color: match?.color || '#D4A853',
+                backgroundColor: match?.bg || 'rgba(212, 168, 83, 0.2)',
+                fontSize: `${Math.max(10, fontSize - 4)}px`,
+              }}
+              className="inline-block align-middle mx-0.5 px-1.5 py-0.5 rounded-full font-semibold border border-white/10"
+            >
+              {part}
+            </span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </p>
+  );
+};
+
 export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   initialRoom,
   onClose,
@@ -68,10 +110,14 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
   const [facing, setFacing] = useState<'environment' | 'user'>('environment');
   const [hd, setHd] = useState(true);
   const [bitratePreset, setBitratePreset] = useState<RemoteBitratePreset>('ultra');
+  const [remoteMicEnabled, setRemoteMicEnabled] = useState(false);
   const [senderBeauty, setSenderBeauty] = useState<SenderBeautyMode>('off');
   const [senderFilter, setSenderFilter] = useState<CameraColorFilterId>('none');
   const [caps, setCaps] = useState<RemoteCameraCapabilities | null>(null);
   const [stats, setStats] = useState<RemoteStreamStats | null>(null);
+  const [teleprompter, setTeleprompter] = useState<RemoteTeleprompterState | null>(null);
+  const [showTeleprompter, setShowTeleprompter] = useState(true);
+  const [promptFontSize, setPromptFontSize] = useState(18);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [resLabel, setResLabel] = useState('');
@@ -109,8 +155,10 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     }
     setTorchOn(false);
     setTorchSupported(false);
+    setRemoteMicEnabled(false);
     setCaps(null);
     setStats(null);
+    setTeleprompter(null);
     setDrawer('none');
     setResLabel('');
     setSenderBeauty('off');
@@ -137,6 +185,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     setFacing(next.facingMode);
     setHd(next.hd);
     setBitratePreset(next.bitratePreset);
+    setRemoteMicEnabled(next.remoteMicEnabled);
     setTorchSupported(next.torchSupported);
     setTorchOn(next.torchOn);
     setSenderBeauty(next.senderBeauty);
@@ -173,6 +222,9 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             }
           },
           onCapabilitiesChange: syncFromCapabilities,
+          onTeleprompterUpdate: (tp) => {
+            setTeleprompter(tp);
+          },
           onStreamUpdated: attachPreviewStream,
           onStats: setStats,
         });
@@ -315,6 +367,21 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
     await handle.toggleTorch(!torchOn);
   };
 
+  const handleToggleRemoteMic = async () => {
+    const handle = senderHandleRef.current;
+    if (!handle) return;
+    const ok = await handle.setRemoteMic(!remoteMicEnabled);
+    if (!ok && !remoteMicEnabled) {
+      setError('Permiso de micrófono denegado o no disponible en este teléfono.');
+    } else {
+      setError(null);
+    }
+  };
+
+  const handleSlideAction = (action: RemoteSlideNavAction) => {
+    senderHandleRef.current?.sendSlideAction(action);
+  };
+
   const handleSelectBitrate = async (preset: RemoteBitratePreset) => {
     const handle = senderHandleRef.current;
     if (!handle) return;
@@ -373,10 +440,10 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
           </div>
           <div className="min-w-0">
             <h1 className="text-[13px] font-semibold leading-tight truncate">
-              Modo Cámara Remota Pro HD
+              Cámara Remota Pro + Teleprompter
             </h1>
             <p className="text-[10px] text-[#94A3B8] truncate">
-              1080p hasta 7.5 Mbps · Exposición, enfoque y B612 en vivo
+              1080p · Mic. inalámbrico · Guion junto al lente y control de láminas
             </p>
           </div>
         </div>
@@ -414,23 +481,162 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             className={`w-full h-full object-cover ${facing === 'user' ? '-scale-x-100' : ''}`}
           />
 
-          <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center gap-1.5 pointer-events-none">
-            <span className="px-2.5 py-1 rounded-full bg-black/75 border border-[#10B981]/50 text-[#34D399] text-[10.5px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-md">
-              <Radio className="w-3.5 h-3.5 animate-pulse" />
-              EN VIVO{liveResText ? ` · ${liveResText}` : ''}
-              {stats && stats.fps > 0 ? ` · ${stats.fps}fps` : ''}
-              {stats && stats.bitrateMbps > 0 ? ` · ${stats.bitrateMbps.toFixed(1)} Mbps` : ''}
-              {' · '}
-              {facing === 'environment' ? 'Trasera' : 'Frontal'}
-            </span>
-            {senderFilterActive && (
-              <span className="px-2 py-1 rounded-full bg-[#D4A853]/25 border border-[#D4A853]/55 text-[#F3CF86] text-[10px] font-semibold backdrop-blur-md">
-                {senderBeauty === 'b612-warm'
-                  ? 'B612 Cálido'
-                  : senderBeauty === 'b612-soft'
-                    ? 'B612 Suave'
-                    : CAMERA_COLOR_FILTERS.find((f) => f.id === senderFilter)?.name || 'Filtro'}
+          {/* Top Telemetry + Lens-Aligned Teleprompter Overlay */}
+          <div className="absolute inset-x-0 top-0 p-3 flex flex-col gap-2 pointer-events-none max-h-[54%]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2.5 py-1 rounded-full bg-black/75 border border-[#10B981]/50 text-[#34D399] text-[10.5px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-md">
+                <Radio className="w-3.5 h-3.5 animate-pulse" />
+                EN VIVO{liveResText ? ` · ${liveResText}` : ''}
+                {stats && stats.fps > 0 ? ` · ${stats.fps}fps` : ''}
+                {stats && stats.bitrateMbps > 0 ? ` · ${stats.bitrateMbps.toFixed(1)} Mbps` : ''}
+                {' · '}
+                {facing === 'environment' ? 'Trasera' : 'Frontal'}
               </span>
+              {remoteMicEnabled && (
+                <span className="px-2 py-1 rounded-full bg-[#10B981]/25 border border-[#10B981]/55 text-[#A7F3D0] text-[10px] font-semibold inline-flex items-center gap-1 backdrop-blur-md">
+                  <Mic className="w-3 h-3" />
+                  Mic. activo
+                </span>
+              )}
+              {senderFilterActive && (
+                <span className="px-2 py-1 rounded-full bg-[#D4A853]/25 border border-[#D4A853]/55 text-[#F3CF86] text-[10px] font-semibold backdrop-blur-md">
+                  {senderBeauty === 'b612-warm'
+                    ? 'B612 Cálido'
+                    : senderBeauty === 'b612-soft'
+                      ? 'B612 Suave'
+                      : CAMERA_COLOR_FILTERS.find((f) => f.id === senderFilter)?.name || 'Filtro'}
+                </span>
+              )}
+            </div>
+
+            {showTeleprompter && teleprompter && (
+              <div className="pointer-events-auto rounded-2xl bg-black/78 border border-white/15 backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden max-h-[42dvh]">
+                <div className="px-3 py-1.5 border-b border-white/10 bg-[#0E1117]/80 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D4A853]/20 text-[#F3CF86] text-[9.5px] font-bold font-mono shrink-0">
+                      {teleprompter.slideIndex + 1}/{teleprompter.totalSlides}
+                    </span>
+                    <span className="text-[11px] font-semibold text-white truncate">
+                      {teleprompter.slideTitle || 'Sin título'}
+                    </span>
+                    {teleprompter.recording && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono shrink-0 ${
+                          teleprompter.recordingPaused
+                            ? 'bg-amber-500/25 text-amber-200'
+                            : 'bg-red-500/30 text-red-200'
+                        }`}
+                      >
+                        {teleprompter.recordingPaused ? 'PAUSA' : 'REC'}{' '}
+                        {formatDuration(teleprompter.recordingSec)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPromptFontSize((s) => Math.max(14, s - 2))}
+                      className="h-6 px-1.5 rounded bg-white/10 text-[10px] font-bold text-white"
+                      aria-label="Reducir texto"
+                    >
+                      A-
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromptFontSize((s) => Math.min(28, s + 2))}
+                      className="h-6 px-1.5 rounded bg-white/10 text-[10px] font-bold text-white"
+                      aria-label="Aumentar texto"
+                    >
+                      A+
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTeleprompter(false)}
+                      className="h-6 w-6 rounded bg-white/10 text-[#CBD5E1] flex items-center justify-center"
+                      aria-label="Ocultar guion"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-3.5 py-2.5 overflow-y-auto space-y-2">
+                  {teleprompter.scriptParagraphs.length === 0 ? (
+                    <p className="text-[12px] text-[#94A3B8] italic">
+                      Esta lámina no tiene guion escrito.
+                    </p>
+                  ) : (
+                    teleprompter.scriptParagraphs.map((line, idx) => (
+                      <TeleprompterTextLine key={idx} text={line} fontSize={promptFontSize} />
+                    ))
+                  )}
+                  {teleprompter.nextSlideTitle && (
+                    <div className="pt-1.5 border-t border-white/10 text-[10px] text-[#94A3B8] truncate">
+                      Siguiente: <span className="text-[#CBD5E1]">{teleprompter.nextSlideTitle}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-1.5 border-t border-white/10 bg-[#0E1117]/80 grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={teleprompter.slideIndex <= 0}
+                    onClick={() => handleSlideAction('prev')}
+                    className="h-8 rounded-lg bg-[#181C24] border border-white/12 text-[10.5px] font-semibold text-white inline-flex items-center justify-center gap-0.5 disabled:opacity-35"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Ant.
+                  </button>
+                  <button
+                    type="button"
+                    disabled={teleprompter.slideIndex + 1 >= teleprompter.totalSlides}
+                    onClick={() => handleSlideAction('next')}
+                    className="h-8 rounded-lg bg-[#D4A853] text-[#090B0E] text-[10.5px] font-bold inline-flex items-center justify-center gap-0.5 disabled:opacity-35"
+                  >
+                    Sig.
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSlideAction('blackout')}
+                    className={`h-8 rounded-lg border text-[10px] font-semibold inline-flex items-center justify-center gap-1 ${
+                      teleprompter.blackout
+                        ? 'bg-[#D4A853]/25 border-[#D4A853]/65 text-[#F3CF86]'
+                        : 'bg-[#181C24] border-white/12 text-[#CBD5E1]'
+                    }`}
+                  >
+                    <EyeOff className="w-3 h-3" />
+                    Negro
+                  </button>
+                  {teleprompter.recording ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSlideAction('togglePauseRecord')}
+                      className={`h-8 rounded-lg border text-[10px] font-semibold inline-flex items-center justify-center gap-1 ${
+                        teleprompter.recordingPaused
+                          ? 'bg-[#10B981]/25 border-[#10B981]/60 text-[#6EE7B7]'
+                          : 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                      }`}
+                    >
+                      {teleprompter.recordingPaused ? (
+                        <Play className="w-3 h-3" />
+                      ) : (
+                        <Pause className="w-3 h-3" />
+                      )}
+                      {teleprompter.recordingPaused ? 'Seguir' : 'Pausa'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSlideAction('toggleRecord')}
+                      className="h-8 rounded-lg bg-red-600/85 border border-red-400/50 text-white text-[10px] font-semibold inline-flex items-center justify-center gap-1"
+                    >
+                      <Circle className="w-2.5 h-2.5 fill-current" />
+                      Grabar
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 
@@ -627,11 +833,11 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             )}
 
             {/* Compact Control Bar */}
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-5 gap-1.5">
               <button
                 type="button"
                 onClick={handleSwitchCamera}
-                className="h-11 rounded-xl bg-[#181C24]/90 border border-white/15 text-[#F1F5F9] text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md"
+                className="h-11 rounded-xl bg-[#181C24]/90 border border-white/15 text-[#F1F5F9] text-[10px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md"
               >
                 <FlipHorizontal2 className="w-4 h-4 text-[#D4A853]" />
                 {facing === 'environment' ? 'Frontal' : 'Trasera'}
@@ -640,33 +846,46 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
               <button
                 type="button"
                 onClick={handleToggleQuality}
-                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                className={`h-11 rounded-xl border text-[10px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
                   hd
                     ? 'bg-[#D4A853]/25 border-[#D4A853]/70 text-[#F3CF86]'
                     : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
                 }`}
               >
                 <Camera className="w-4 h-4" />
-                {hd ? '1080p HD' : '720p'}
+                {hd ? '1080p' : '720p'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleRemoteMic()}
+                className={`h-11 rounded-xl border text-[10px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                  remoteMicEnabled
+                    ? 'bg-[#10B981]/25 border-[#10B981]/70 text-[#A7F3D0]'
+                    : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
+                }`}
+              >
+                {remoteMicEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                {remoteMicEnabled ? 'Mic ON' : 'Mic Off'}
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((d) => (d === 'pro' ? 'none' : 'pro'))}
-                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                className={`h-11 rounded-xl border text-[10px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
                   drawer === 'pro'
                     ? 'bg-[#38BDF8]/25 border-[#38BDF8]/70 text-[#BAE6FD]'
                     : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
                 }`}
               >
                 <SlidersHorizontal className="w-4 h-4" />
-                Pro EV/AF
+                EV/AF
               </button>
 
               <button
                 type="button"
                 onClick={() => setDrawer((d) => (d === 'filters' ? 'none' : 'filters'))}
-                className={`h-11 rounded-xl border text-[10.5px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
+                className={`h-11 rounded-xl border text-[10px] font-semibold inline-flex flex-col items-center justify-center gap-0.5 backdrop-blur-md ${
                   drawer === 'filters' || senderFilterActive
                     ? 'bg-[#D4A853]/25 border-[#D4A853]/70 text-[#F3CF86]'
                     : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
@@ -678,18 +897,30 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             </div>
 
             <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTeleprompter((v) => !v)}
+                className={`h-10 px-3 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md shrink-0 ${
+                  showTeleprompter
+                    ? 'bg-[#D4A853]/22 border-[#D4A853]/60 text-[#F3CF86]'
+                    : 'bg-[#181C24]/90 border-white/15 text-[#CBD5E1]'
+                }`}
+              >
+                <FileText className="w-4 h-4" />
+                Guion
+              </button>
               {torchSupported && facing === 'environment' && (
                 <button
                   type="button"
                   onClick={handleToggleTorch}
-                  className={`h-10 px-4 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md shrink-0 ${
+                  className={`h-10 px-3.5 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md shrink-0 ${
                     torchOn
                       ? 'bg-amber-400/25 border-amber-300 text-amber-200'
                       : 'bg-[#181C24]/90 border-white/15 text-[#F1F5F9]'
                   }`}
                 >
                   <Flashlight className="w-4 h-4" />
-                  {torchOn ? 'Luz ON' : 'Linterna'}
+                  {torchOn ? 'Luz ON' : 'Luz'}
                 </button>
               )}
               <button
@@ -698,7 +929,7 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
                 className="flex-1 h-10 rounded-xl bg-red-600/90 hover:bg-red-500 border border-red-400/40 text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5"
               >
                 <StopCircle className="w-4 h-4" />
-                Detener transmisión
+                Detener
               </button>
             </div>
           </div>
@@ -744,10 +975,10 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
                 </div>
                 <div>
                   <h2 className="text-[14px] font-semibold text-[#F1F5F9]">
-                    Transmitir cámara a tu tablet u otro teléfono
+                    Transmitir cámara y guion desde este teléfono
                   </h2>
                   <p className="text-[11px] text-[#94A3B8]">
-                    WebRTC Pro 1080p hasta 7.5 Mbps · Directo por tu Wi-Fi o Hotspot
+                    Wi-Fi local sin internet · 1080p, micrófono remoto y Teleprompter
                   </p>
                 </div>
               </div>
@@ -838,12 +1069,12 @@ export const RemoteCameraSenderView: React.FC<RemoteCameraSenderViewProps> = ({
             <div className="rounded-xl bg-[#11141A]/70 border border-white/[0.06] px-4 py-3 text-[11px] text-[#94A3B8] space-y-1">
               <div className="flex items-center gap-1.5 text-[#E2E8F0] font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                WebRTC Pro v2.2.0
+                LuminaSlide v2.3.0
               </div>
               <p>
-                Abre la <strong className="text-[#CBD5E1]">cámara trasera en 1080p HD</strong> por
-                defecto. Puedes ajustar exposición (EV), enfoque, zoom, linterna y filtros B612
-                desde aquí o a distancia desde tu tablet.
+                Coloca este teléfono frente a ti: podrás leer tu{' '}
+                <strong className="text-[#CBD5E1]">guion justo al lado del lente</strong>, pasar
+                láminas a distancia y enviar tu voz por el micrófono más cercano.
               </p>
               {status === 'error' && (
                 <button

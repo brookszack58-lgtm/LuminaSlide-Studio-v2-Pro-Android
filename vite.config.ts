@@ -9,6 +9,8 @@ const MIME_MAP: Record<string, string> = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
   '.gz': 'application/octet-stream',
+  '.task': 'application/octet-stream',
+  '.tflite': 'application/octet-stream',
 };
 
 function ocrStaticPlugin(): Plugin {
@@ -19,6 +21,10 @@ function ocrStaticPlugin(): Plugin {
     {
       prefix: '/ocr/lang/',
       dir: path.join(root, 'node_modules/@tesseract.js-data/spa/4.0.0_best_int'),
+    },
+    {
+      prefix: '/mediapipe/wasm/',
+      dir: path.join(root, 'node_modules/@mediapipe/tasks-vision/wasm'),
     },
   ];
 
@@ -65,6 +71,13 @@ function ocrStaticPlugin(): Plugin {
         path.join(root, 'node_modules/@tesseract.js-data/spa/4.0.0_best_int/spa.traineddata.gz'),
         path.join(distDir, 'ocr/lang/spa.traineddata.gz')
       );
+      // Copy ONLY the minimal MediaPipe vision WASM runtime (skip ~50MB mask_tracker/module variants)
+      for (const f of ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']) {
+        copySafe(
+          path.join(root, 'node_modules/@mediapipe/tasks-vision/wasm', f),
+          path.join(distDir, 'mediapipe/wasm', f)
+        );
+      }
     },
   };
 }

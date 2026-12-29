@@ -17,6 +17,10 @@ export interface WebGLBeautyRenderParams {
   bgBlur: number; // 0..100
   edgeSoftness: number; // 0..100
   ambientTint: [number, number, number];
+  /** Normalized Center Stage crop center [0..1, 0..1] */
+  cropCenter?: [number, number];
+  /** Center Stage zoom factor >= 1.0 */
+  cropZoom?: number;
 }
 
 const VERT_SHADER = `
@@ -44,6 +48,8 @@ uniform sampler2D uBgTex;
 
 uniform vec2 uTexel;
 uniform float uMirror;
+uniform vec2 uCropCenter;
+uniform float uCropZoom;
 uniform float uQuality;
 uniform float uHasFaceMask;
 uniform float uHasPersonMask;
@@ -84,18 +90,27 @@ float detectYCbCrSkin(vec3 rgb) {
   return clamp(wCb * wCr * wY, 0.0, 1.0);
 }
 
-vec3 sampleVideo(vec2 uv) {
+vec2 mapFramedUv(vec2 uv) {
   vec2 mUv = vec2(uMirror > 0.5 ? (1.0 - uv.x) : uv.x, uv.y);
-  return texture2D(uVideo, clamp(mUv, vec2(0.001), vec2(0.999))).rgb;
+  vec2 z = vec2(max(1.0, uCropZoom));
+  vec2 framed = (mUv - vec2(0.5)) / z + uCropCenter;
+  return clamp(framed, vec2(0.001), vec2(0.999));
+}
+
+vec3 sampleVideoUv(vec2 rawUv) {
+  return texture2D(uVideo, clamp(rawUv, vec2(0.001), vec2(0.999))).rgb;
+}
+
+vec3 sampleVideo(vec2 uv) {
+  return sampleVideoUv(mapFramedUv(uv));
 }
 
 vec4 sampleFaceMask(vec2 uv) {
-  vec2 mUv = vec2(uMirror > 0.5 ? (1.0 - uv.x) : uv.x, uv.y);
-  return texture2D(uFaceMask, clamp(mUv, vec2(0.001), vec2(0.999)));
+  return texture2D(uFaceMask, mapFramedUv(uv));
 }
 
 float samplePersonAlpha(vec2 uv) {
-  vec2 mUv = vec2(uMirror > 0.5 ? (1.0 - uv.x) : uv.x, uv.y);
+  vec2 mUv = mapFramedUv(uv);
   float spread = (0.8 + uEdgeSoftness * 2.2);
   vec2 dx = vec2(uTexel.x * spread, 0.0);
   vec2 dy = vec2(0.0, uTexel.y * spread);
@@ -206,12 +221,13 @@ vec3 applyColorFilter(vec3 c, float filterId, float intensity) {
 }
 
 void main() {
-  vec3 orig = sampleVideo(vUv);
+  vec2 baseUv = mapFramedUv(vUv);
+  vec3 orig = sampleVideoUv(baseUv);
   vec3 color = orig;
 
   // 1) Determine disjoint skin, under-eye, eye/teeth, lip, cheek, and studio highlight masks
   float ycbcrSkin = detectYCbCrSkin(orig);
-  vec4 fMask = uHasFaceMask > 0.5 ? sampleFaceMask(vUv) : vec4(0.0);
+  vec4 fMask = uHasFaceMask > 0.5 ? texture2D(uFaceMask, baseUv) : vec4(0.0);
   // Disjoint 4-channel AI mask encoding:
   // - fMask.r = 1 inside face skin oval, 0 on eyes/eyebrows/lips
   // - fMask.g = 1 on under-eye crescents (where R is high) OR eyes/inner-mouth (where R=0, A=1)
@@ -244,10 +260,10 @@ void main() {
   vec3 highFreq = vec3(0.0);
   vec3 localAvg = orig;
   if (activeBeauty > 0.01 || uDefinition > 0.01 || uEyeBrighten > 0.01 || uLowLightDenoise > 0.01) {
-    vec3 n1 = sampleVideo(vUv + vec2( uTexel.x,  0.0));
-    vec3 n2 = sampleVideo(vUv + vec2(-uTexel.x,  0.0));
-    vec3 n3 = sampleVideo(vUv + vec2( 0.0,  uTexel.y));
-    vec3 n4 = sampleVideo(vUv + vec2( 0.0, -uTexel.y));
+    vec3 n1 = sampleVideoUv(baseUv + vec2( uTexel.x,  0.0));
+    vec3 n2 = sampleVideoUv(baseUv + vec2(-uTexel.x,  0.0));
+    vec3 n3 = sampleVideoUv(baseUv + vec2( 0.0,  uTexel.y));
+    vec3 n4 = sampleVideoUv(baseUv + vec2( 0.0, -uTexel.y));
     localAvg = (n1 + n2 + n3 + n4) * 0.25;
     highFreq = orig - localAvg;
   }
@@ -284,7 +300,7 @@ void main() {
     for (int i = 0; i < 6; i++) {
       float ang = float(i) * 1.04719755;
       vec2 off = vec2(cos(ang), sin(ang)) * r1 * uTexel;
-      vec3 s = sampleVideo(vUv + off);
+      vec3 s = sampleVideoUv(baseUv + off);
       vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
       float dist2 = dot(d, d);
       float w = exp(-dist2 * invTwoSigma) * 0.88;
@@ -297,7 +313,7 @@ void main() {
       for (int j = 0; j < 6; j++) {
         float ang = float(j) * 1.04719755 + 0.52359878;
         vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleVideo(vUv + off);
+        vec3 s = sampleVideoUv(baseUv + off);
         vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
         float dist2 = dot(d, d);
         float w = exp(-dist2 * invTwoSigma) * 0.62;
@@ -308,7 +324,7 @@ void main() {
       for (int j = 0; j < 4; j++) {
         float ang = float(j) * 1.57079633 + 0.78539816;
         vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleVideo(vUv + off);
+        vec3 s = sampleVideoUv(baseUv + off);
         vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
         float dist2 = dot(d, d);
         float w = exp(-dist2 * invTwoSigma) * 0.64;
@@ -569,6 +585,8 @@ export class WebGLBeautyRenderer {
       'uBgTex',
       'uTexel',
       'uMirror',
+      'uCropCenter',
+      'uCropZoom',
       'uQuality',
       'uHasFaceMask',
       'uHasPersonMask',
@@ -709,6 +727,10 @@ export class WebGLBeautyRenderer {
 
     gl.uniform2f(this.locs.uTexel, 1 / targetW, 1 / targetH);
     gl.uniform1f(this.locs.uMirror, params.mirror ? 1.0 : 0.0);
+    const cropCenter = params.cropCenter ?? [0.5, 0.5];
+    const cropZoom = Math.max(1.0, Math.min(1.8, params.cropZoom ?? 1.0));
+    gl.uniform2f(this.locs.uCropCenter, cropCenter[0], cropCenter[1]);
+    gl.uniform1f(this.locs.uCropZoom, cropZoom);
     gl.uniform1f(this.locs.uQuality, params.quality >= 1 ? 1.0 : 0.0);
     gl.uniform1f(this.locs.uHasFaceMask, params.hasFaceMask ? 1.0 : 0.0);
     gl.uniform1f(this.locs.uHasPersonMask, params.hasPersonMask ? 1.0 : 0.0);

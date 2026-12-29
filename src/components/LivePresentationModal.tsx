@@ -47,6 +47,7 @@ import {
   startLiveStudioRecording,
   type CompletedRecording,
   type LiveStudioRecordingHandle,
+  type RecordingAudioSource,
   type RecordingSourceMode,
 } from '../services/videoRecorder';
 import {
@@ -79,6 +80,7 @@ import {
   type RemoteCameraCapabilities,
   type RemoteCameraControlCommand,
   type RemoteCameraHostHandle,
+  type RemoteSlideNavAction,
   type RemoteStreamStats,
 } from '../services/remoteCameraRtc';
 import {
@@ -632,8 +634,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
 
   // Live video recording, screen capture, webcam & natural beauty filter
   const [recording, setRecording] = useState(false);
+  const [recordingPaused, setRecordingPaused] = useState(false);
   const [recordingMode, setRecordingMode] = useState<RecordingSourceMode>('stage');
   const [includeMic, setIncludeMic] = useState(true);
+  const [audioSource, setAudioSource] = useState<RecordingAudioSource>('local');
   const [recordingSec, setRecordingSec] = useState(0);
   const [audioLevel, setAudioLevel] = useState(0);
   const [micWarning, setMicWarning] = useState<string | null>(null);
@@ -658,15 +662,31 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   });
   const [remoteCaps, setRemoteCaps] = useState<RemoteCameraCapabilities | null>(null);
   const [remoteStats, setRemoteStats] = useState<RemoteStreamStats | null>(null);
+  const [hasRemoteAudioTrack, setHasRemoteAudioTrack] = useState(false);
   const [nativeHwCaps, setNativeHwCaps] = useState<NativeCameraHardwareCapabilities | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioStreamRef = useRef<MediaStream | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteHostRef = useRef<RemoteCameraHostHandle | null>(null);
+  const slideActionsRef = useRef<{
+    goNext: () => void;
+    goPrev: () => void;
+    toggleBlackout: () => void;
+    toggleRecording: () => void;
+    togglePauseRecording: () => void;
+  }>({
+    goNext: () => {},
+    goPrev: () => {},
+    toggleBlackout: () => {},
+    toggleRecording: () => {},
+    togglePauseRecording: () => {},
+  });
   const shouldUseNativeCamera =
     isNativeCameraAvailable() &&
     cameraSource === 'local' &&
     facecamConfig.cameraEnginePreference === 'native' &&
     facecamConfig.virtualBg.mode === 'none' &&
+    !facecamConfig.autoFrame &&
     !recording;
 
   // Live compositor frame refs (always up-to-date for 30fps recording)
@@ -873,6 +893,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const stopRemoteCameraSession = useCallback(() => {
     remoteHostRef.current?.stop();
     remoteHostRef.current = null;
+    remoteAudioStreamRef.current = null;
+    setHasRemoteAudioTrack(false);
     setRemoteCaps(null);
     setRemoteStats(null);
     setRemoteCamState({ status: 'idle', qrPayload: '', qrSvg: '' });
@@ -932,6 +954,40 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     [showNotice]
   );
 
+  const pushTeleprompterState = useCallback(() => {
+    if (!remoteHostRef.current || !slide) return;
+    remoteHostRef.current.syncTeleprompter({
+      slideIndex: index,
+      totalSlides: project.slides.length,
+      slideTitle: slide.title || `Diapositiva ${index + 1}`,
+      scriptParagraphs: slide.script.map((p) => p.text).filter((t) => t.trim().length > 0),
+      nextSlideTitle: nextSlide?.title || null,
+      blackout,
+      recording,
+      recordingPaused,
+      recordingSec,
+      elapsedSec,
+    });
+  }, [
+    index,
+    project.slides.length,
+    slide,
+    nextSlide?.title,
+    blackout,
+    recording,
+    recordingPaused,
+    recordingSec,
+    elapsedSec,
+  ]);
+
+  const pushTeleprompterRef = useRef(pushTeleprompterState);
+  pushTeleprompterRef.current = pushTeleprompterState;
+
+  useEffect(() => {
+    if (remoteCamState.status !== 'connected') return;
+    pushTeleprompterState();
+  }, [remoteCamState.status, pushTeleprompterState]);
+
   const startRemoteCameraSession = useCallback(async () => {
     stopCamera();
     setCameraError(null);
@@ -952,8 +1008,25 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           setRemoteCamState((prev) => ({ ...prev, status: 'connected', error: undefined }));
           showNotice('Cámara remota Pro conectada (Wi-Fi 1080p)', 'info');
         },
+        onRemoteAudioStream: (stream) => {
+          remoteAudioStreamRef.current = stream;
+          setHasRemoteAudioTrack(Boolean(stream && stream.getAudioTracks().length > 0));
+        },
+        onRemoteSlideAction: (action: RemoteSlideNavAction) => {
+          const actions = slideActionsRef.current;
+          if (action === 'next') actions.goNext();
+          else if (action === 'prev') actions.goPrev();
+          else if (action === 'blackout') actions.toggleBlackout();
+          else if (action === 'toggleRecord') actions.toggleRecording();
+          else if (action === 'togglePauseRecord') actions.togglePauseRecording();
+        },
+        onControlChannelOpen: () => {
+          pushTeleprompterRef.current();
+        },
         onStatusChange: (status, msg) => {
           if (status === 'disconnected' || status === 'error') {
+            remoteAudioStreamRef.current = null;
+            setHasRemoteAudioTrack(false);
             setRemoteCaps(null);
             setRemoteStats(null);
             setRemoteCamState((prev) => ({
@@ -1175,6 +1248,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     if (!handle) return;
     activeRecRef.current = null;
     setRecording(false);
+    setRecordingPaused(false);
     setAudioLevel(0);
     try {
       const result = await handle.stop();
@@ -1187,6 +1261,20 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     }
   }, [showNotice]);
 
+  const togglePauseRecording = useCallback(() => {
+    const handle = activeRecRef.current;
+    if (!recording || !handle) return;
+    if (handle.isPaused()) {
+      handle.resume();
+      setRecordingPaused(false);
+      showNotice('Grabación reanudada', 'info');
+    } else {
+      handle.pause();
+      setRecordingPaused(true);
+      showNotice('Grabación en pausa', 'info');
+    }
+  }, [recording, showNotice]);
+
   const toggleRecording = useCallback(async () => {
     if (recording && activeRecRef.current) {
       await finishRecording();
@@ -1198,10 +1286,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     }
     setMicWarning(null);
     try {
+      const effectiveAudioSource: RecordingAudioSource = includeMic ? audioSource : 'none';
       const handle = await startLiveStudioRecording({
         projectName: project.name,
         mode: recordingMode,
-        includeMic,
+        includeMic: effectiveAudioSource !== 'none',
+        audioSource: effectiveAudioSource,
+        remoteAudioStream: remoteAudioStreamRef.current,
+        preferMp4: true,
         getFrameState: () => ({
           currentCanvas: renderedCanvasRef.current,
           previousCanvas: prevRenderedCanvasRef.current,
@@ -1216,6 +1308,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           strokes: liveFrameStateRef.current.strokes,
           facecamVideo: cameraVideoRef.current,
           facecamConfig: liveFrameStateRef.current.facecamConfig,
+          isRemoteFacecam: cameraSource === 'remote',
         }),
         onExternalStop: () => {
           void finishRecording();
@@ -1223,19 +1316,28 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       });
       activeRecRef.current = handle;
       setRecordingSec(0);
+      setRecordingPaused(false);
       setRecording(true);
       if (handle.micWarning) {
         setMicWarning(handle.micWarning);
         showNotice(handle.micWarning, 'warn');
       } else {
+        const audioLabel =
+          handle.audioSourceUsed === 'remote'
+            ? 'mic. remoto'
+            : handle.audioSourceUsed === 'both'
+              ? 'doble micrófono'
+              : handle.hasMicAudio
+                ? 'tu voz'
+                : null;
         showNotice(
           recordingMode === 'screen'
-            ? handle.hasMicAudio
-              ? 'Grabando pantalla + tu voz en vivo'
+            ? audioLabel
+              ? `Grabando pantalla + ${audioLabel} en vivo`
               : 'Grabando pantalla en vivo'
-            : handle.hasMicAudio
-              ? 'Grabando escena 16:9 HD + tu voz en vivo'
-              : 'Grabando escena 16:9 HD en vivo',
+            : audioLabel
+              ? `Grabando escena 16:9 HD + ${audioLabel} (MP4 Pro)`
+              : 'Grabando escena 16:9 HD (MP4 Pro)',
           'info'
         );
       }
@@ -1244,7 +1346,26 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         err instanceof Error ? err.message : 'No se pudo iniciar la grabación de video.';
       showNotice(msg, 'error');
     }
-  }, [recording, recordingMode, includeMic, project.name, finishRecording, showNotice]);
+  }, [
+    recording,
+    recordingMode,
+    includeMic,
+    audioSource,
+    cameraSource,
+    project.name,
+    finishRecording,
+    showNotice,
+  ]);
+
+  slideActionsRef.current = {
+    goNext,
+    goPrev,
+    toggleBlackout: () => setBlackout((v) => !v),
+    toggleRecording: () => {
+      void toggleRecording();
+    },
+    togglePauseRecording,
+  };
 
   // Live recording elapsed timer + real-time audio VU meter polling
   useEffect(() => {
@@ -1552,57 +1673,88 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           </div>
 
           {/* Primary Record Button with Live REC Timer & Audio Level */}
-          <button
-            id="btn-live-record"
-            onClick={toggleRecording}
-            title={
-              recording
-                ? 'Detener grabación y previsualizar video'
-                : recordingMode === 'screen'
-                  ? 'Grabar pantalla/pestaña con voz'
-                  : 'Grabar escena 16:9 HD con voz'
-            }
-            className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition ${
-              recording
-                ? 'bg-red-500/25 border-red-400 text-red-100 shadow-[0_0_14px_rgba(239,68,68,0.3)]'
-                : 'bg-[#181C24] border-white/[0.1] text-[#E2E8F0] hover:border-red-400/50 hover:text-white'
-            }`}
-          >
-            {recording ? (
-              <>
-                <Square className="w-3 h-3 fill-red-400 text-red-400 shrink-0" />
-                <span className="font-mono tabular-nums text-[11px] text-red-200">
-                  REC {formatDuration(recordingSec)}
-                </span>
-                {includeMic && !micWarning && (
+          <div className="inline-flex items-center gap-1">
+            <button
+              id="btn-live-record"
+              onClick={toggleRecording}
+              title={
+                recording
+                  ? 'Detener grabación y previsualizar video'
+                  : recordingMode === 'screen'
+                    ? 'Grabar pantalla/pestaña con voz'
+                    : 'Grabar escena 16:9 HD con voz'
+              }
+              className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition ${
+                recording
+                  ? recordingPaused
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                    : 'bg-red-500/25 border-red-400 text-red-100 shadow-[0_0_14px_rgba(239,68,68,0.3)]'
+                  : 'bg-[#181C24] border-white/[0.1] text-[#E2E8F0] hover:border-red-400/50 hover:text-white'
+              }`}
+            >
+              {recording ? (
+                <>
+                  <Square
+                    className={`w-3 h-3 shrink-0 ${
+                      recordingPaused
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'fill-red-400 text-red-400'
+                    }`}
+                  />
                   <span
-                    className="inline-flex items-end gap-[2px] h-3 ml-0.5"
-                    title="Micrófono capturando audio"
+                    className={`font-mono tabular-nums text-[11px] ${
+                      recordingPaused ? 'text-amber-200' : 'text-red-200'
+                    }`}
                   >
-                    {[0.25, 0.55, 0.85].map((thresh, idx) => (
-                      <span
-                        key={idx}
-                        className={`w-[2.5px] rounded-full transition-all duration-75 ${
-                          audioLevel >= thresh * 0.45 ? 'bg-[#10B981]' : 'bg-white/20'
-                        }`}
-                        style={{
-                          height: `${Math.max(
-                            3,
-                            Math.min(12, Math.round(3 + audioLevel * (idx + 1) * 4))
-                          )}px`,
-                        }}
-                      />
-                    ))}
+                    {recordingPaused ? 'PAUSA' : 'REC'} {formatDuration(recordingSec)}
                   </span>
-                )}
-              </>
-            ) : (
-              <>
-                <Circle className="w-3 h-3 text-red-400 fill-red-400 shrink-0" />
-                <span>{recordingMode === 'screen' ? 'Grabar Pantalla' : 'Grabar'}</span>
-              </>
+                  {includeMic && !micWarning && !recordingPaused && (
+                    <span
+                      className="inline-flex items-end gap-[2px] h-3 ml-0.5"
+                      title="Micrófono capturando audio"
+                    >
+                      {[0.25, 0.55, 0.85].map((thresh, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-[2.5px] rounded-full transition-all duration-75 ${
+                            audioLevel >= thresh * 0.45 ? 'bg-[#10B981]' : 'bg-white/20'
+                          }`}
+                          style={{
+                            height: `${Math.max(
+                              3,
+                              Math.min(12, Math.round(3 + audioLevel * (idx + 1) * 4))
+                            )}px`,
+                          }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Circle className="w-3 h-3 text-red-400 fill-red-400 shrink-0" />
+                  <span>{recordingMode === 'screen' ? 'Grabar Pantalla' : 'Grabar'}</span>
+                </>
+              )}
+            </button>
+
+            {recording && (
+              <button
+                id="btn-live-pause-record"
+                type="button"
+                onClick={togglePauseRecording}
+                title={recordingPaused ? 'Reanudar grabación' : 'Pausar grabación'}
+                className={`h-8 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                  recordingPaused
+                    ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7] hover:bg-[#10B981]/30'
+                    : 'bg-[#181C24] border-white/[0.12] text-[#E2E8F0] hover:border-amber-400/60'
+                }`}
+              >
+                {recordingPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                <span className="hidden xl:inline">{recordingPaused ? 'Seguir' : 'Pausa'}</span>
+              </button>
             )}
-          </button>
+          </div>
 
           <div className="flex items-center gap-1 bg-[#090B0E] border border-white/[0.08] rounded-lg px-2 py-1">
             <span className="text-[12px] font-mono font-semibold tabular-nums text-[#D4A853]">
@@ -1944,10 +2096,25 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         open={studioPopoverOpen}
         onClose={() => setStudioPopoverOpen(false)}
         recording={recording}
+        recordingPaused={recordingPaused}
+        onTogglePauseRecording={togglePauseRecording}
         recordingMode={recordingMode}
         onChangeRecordingMode={setRecordingMode}
         includeMic={includeMic}
-        onToggleMic={() => setIncludeMic((v) => !v)}
+        onToggleMic={() => {
+          setIncludeMic((prev) => {
+            const next = !prev;
+            if (next && audioSource === 'none') setAudioSource('local');
+            if (!next) setAudioSource('none');
+            return next;
+          });
+        }}
+        audioSource={audioSource}
+        onChangeAudioSource={(src) => {
+          setAudioSource(src);
+          setIncludeMic(src !== 'none');
+        }}
+        hasRemoteMicEnabled={Boolean(remoteCaps?.remoteMicEnabled || hasRemoteAudioTrack)}
         audioLevel={audioLevel}
         micWarning={micWarning}
         facecamConfig={facecamConfig}

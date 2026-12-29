@@ -164,6 +164,8 @@ export interface FacecamConfig {
   /** 14..34 percentage of stage width */
   sizePct: number;
   mirror: boolean;
+  /** Smart Center Stage face auto-framing using 468-landmark tracking */
+  autoFrame: boolean;
   performanceMode: CameraPerformanceMode;
   cameraEnginePreference: CameraEnginePreference;
   beauty: CameraBeautySettings;
@@ -339,6 +341,7 @@ export const DEFAULT_FACECAM_CONFIG: FacecamConfig = {
   position: 'bottom-right',
   sizePct: 22,
   mirror: true,
+  autoFrame: false,
   performanceMode: 'auto',
   cameraEnginePreference: 'native',
   beauty: {
@@ -347,6 +350,64 @@ export const DEFAULT_FACECAM_CONFIG: FacecamConfig = {
   },
   virtualBg: { ...DEFAULT_VIRTUAL_BG },
 };
+
+export interface AutoFrameState {
+  cx: number;
+  cy: number;
+  zoom: number;
+}
+
+export const DEFAULT_AUTO_FRAME_STATE: AutoFrameState = {
+  cx: 0.5,
+  cy: 0.5,
+  zoom: 1,
+};
+
+export function computeAutoFrameTarget(
+  landmarks: NormalizedLandmark2D[] | null,
+  enabled: boolean
+): AutoFrameState {
+  if (!enabled || !landmarks || landmarks.length < 400) {
+    return { ...DEFAULT_AUTO_FRAME_STATE };
+  }
+  const top = landmarks[10];
+  const chin = landmarks[152];
+  const left = landmarks[234];
+  const right = landmarks[454];
+  const nose = landmarks[1];
+  if (!top || !chin || !left || !right) {
+    return { ...DEFAULT_AUTO_FRAME_STATE };
+  }
+  const faceH = Math.max(0.08, Math.abs(chin.y - top.y));
+  const rawCx = nose ? (left.x + right.x + nose.x) / 3 : (left.x + right.x) * 0.5;
+  const rawCy = (top.y + chin.y) * 0.5 - faceH * 0.06;
+  const targetZoom = faceH >= 0.44 ? 1.0 : clamp(0.38 / Math.max(0.14, faceH), 1.08, 1.58);
+  const halfSpan = 0.5 / targetZoom;
+  return {
+    cx: clamp(rawCx, halfSpan, 1 - halfSpan),
+    cy: clamp(rawCy, halfSpan, 1 - halfSpan),
+    zoom: targetZoom,
+  };
+}
+
+export function stepAutoFrameState(
+  prev: AutoFrameState,
+  target: AutoFrameState,
+  alpha = 0.09
+): AutoFrameState {
+  const k = clamp(alpha, 0.01, 1);
+  const nextCx = Math.abs(target.cx - prev.cx) < 0.004 ? prev.cx : prev.cx + (target.cx - prev.cx) * k;
+  const nextCy = Math.abs(target.cy - prev.cy) < 0.004 ? prev.cy : prev.cy + (target.cy - prev.cy) * k;
+  const rawZoom =
+    Math.abs(target.zoom - prev.zoom) < 0.004 ? prev.zoom : prev.zoom + (target.zoom - prev.zoom) * k;
+  const zoom = clamp(rawZoom, 1, 1.65);
+  const halfSpan = 0.5 / zoom;
+  return {
+    cx: clamp(nextCx, halfSpan, 1 - halfSpan),
+    cy: clamp(nextCy, halfSpan, 1 - halfSpan),
+    zoom,
+  };
+}
 
 export function detectConstrainedDevice(): boolean {
   if (typeof navigator === 'undefined' || typeof window === 'undefined') {

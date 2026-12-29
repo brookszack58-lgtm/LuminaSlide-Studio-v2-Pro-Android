@@ -12,9 +12,12 @@ import {
   Mic,
   MicOff,
   Monitor,
+  Pause,
+  Play,
   Presentation,
   QrCode,
   RefreshCw,
+  ScanFace,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -56,7 +59,7 @@ import type {
 } from '../services/remoteCameraRtc';
 import { STUDIO_BACKGROUNDS } from '../data/studioBackgrounds';
 import { aiCameraEngine, type AICameraStatusSnapshot } from '../services/aiCameraEngine';
-import type { RecordingSourceMode } from '../services/videoRecorder';
+import type { RecordingAudioSource, RecordingSourceMode } from '../services/videoRecorder';
 
 type StudioTab = 'record' | 'beauty' | 'background';
 
@@ -96,14 +99,26 @@ const REMOTE_BEAUTY_OPTIONS: Array<{ id: SenderBeautyMode; label: string }> = [
   { id: 'b612-soft', label: 'Suave' },
 ];
 
+const AUDIO_SOURCE_OPTIONS: Array<{ id: RecordingAudioSource; label: string }> = [
+  { id: 'local', label: 'Este equipo' },
+  { id: 'remote', label: 'Tel. remoto' },
+  { id: 'both', label: 'Ambos' },
+  { id: 'none', label: 'Silencio' },
+];
+
 interface CameraBeautyPopoverProps {
   open: boolean;
   onClose: () => void;
   recording: boolean;
+  recordingPaused?: boolean;
+  onTogglePauseRecording?: () => void;
   recordingMode: RecordingSourceMode;
   onChangeRecordingMode: (mode: RecordingSourceMode) => void;
   includeMic: boolean;
   onToggleMic: () => void;
+  audioSource?: RecordingAudioSource;
+  onChangeAudioSource?: (src: RecordingAudioSource) => void;
+  hasRemoteMicEnabled?: boolean;
   audioLevel: number;
   micWarning: string | null;
   facecamConfig: FacecamConfig;
@@ -148,10 +163,15 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   open,
   onClose,
   recording,
+  recordingPaused = false,
+  onTogglePauseRecording,
   recordingMode,
   onChangeRecordingMode,
   includeMic,
   onToggleMic,
+  audioSource,
+  onChangeAudioSource,
+  hasRemoteMicEnabled = false,
   audioLevel,
   micWarning,
   facecamConfig,
@@ -823,7 +843,9 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                           : aiStatus.faceMeshStatus === 'loading'
                             ? 'Cargando IA…'
                             : 'GPU Activo'
-                      } · ${aiStatus.effectiveMode === 'fluid' ? 'Fluido' : 'Ultra'}`}
+                      } · ${aiStatus.effectiveMode === 'fluid' ? 'Fluido' : 'Ultra'}${
+                        aiStatus.offlineModelsReady ? ' · Offline' : ''
+                      }`}
                 </span>
               </div>
 
@@ -880,6 +902,36 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                   );
                 })}
               </div>
+
+              <button
+                id="btn-toggle-auto-frame-beauty"
+                type="button"
+                onClick={() =>
+                  onChangeFacecamConfig((prev) => ({
+                    ...prev,
+                    autoFrame: !prev.autoFrame,
+                  }))
+                }
+                className={`w-full h-8 px-2.5 rounded-lg border text-[10.5px] font-semibold flex items-center justify-between transition ${
+                  facecamConfig.autoFrame
+                    ? 'bg-[#38BDF8]/18 border-[#38BDF8]/60 text-[#7DD3FC]'
+                    : 'bg-[#10141C] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ScanFace className="w-3.5 h-3.5 shrink-0" />
+                  Auto-encuadre IA (Center Stage)
+                </span>
+                <span
+                  className={`text-[9.5px] px-1.5 py-0.5 rounded font-mono ${
+                    facecamConfig.autoFrame
+                      ? 'bg-[#38BDF8]/25 text-[#BAE6FD]'
+                      : 'bg-white/5 text-[#94A3B8]'
+                  }`}
+                >
+                  {facecamConfig.autoFrame ? 'ACTIVO' : 'OFF'}
+                </span>
+              </button>
             </div>
 
             {/* Beauty Presets */}
@@ -976,7 +1028,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
@@ -1017,6 +1069,28 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     >
                       <Flashlight className="w-3 h-3" />
                       {remoteCaps.torchOn ? 'Luz ON' : 'Linterna'}
+                    </button>
+                    <button
+                      id="btn-remote-mic-toggle"
+                      type="button"
+                      onClick={() =>
+                        onSendRemoteControl({
+                          type: 'setRemoteMic',
+                          enabled: !remoteCaps.remoteMicEnabled,
+                        })
+                      }
+                      className={`h-7 rounded-lg border text-[10px] font-semibold inline-flex items-center justify-center gap-1 ${
+                        remoteCaps.remoteMicEnabled
+                          ? 'bg-[#10B981]/22 border-[#10B981]/60 text-[#6EE7B7]'
+                          : 'bg-[#10141C] border-white/12 text-[#CBD5E1]'
+                      }`}
+                    >
+                      {remoteCaps.remoteMicEnabled ? (
+                        <Mic className="w-3 h-3" />
+                      ) : (
+                        <MicOff className="w-3 h-3" />
+                      )}
+                      {remoteCaps.remoteMicEnabled ? 'Mic. Remoto ON' : 'Mic. Remoto'}
                     </button>
                   </div>
 
@@ -1439,10 +1513,14 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 }`}
               >
                 {aiStatus.segmenterStatus === 'ready'
-                  ? 'Recorte listo'
+                  ? aiStatus.offlineModelsReady
+                    ? 'Recorte Offline'
+                    : 'Recorte listo'
                   : aiStatus.segmenterStatus === 'loading'
                     ? 'Cargando IA…'
-                    : 'Listo al elegir'}
+                    : aiStatus.offlineModelsReady
+                      ? 'Modelo Offline'
+                      : 'Listo al elegir'}
               </span>
             </div>
 
@@ -1610,13 +1688,17 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           <div className="space-y-3.5">
             {/* Recording Source Mode */}
             <section className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
                   ¿Qué deseas grabar?
                 </span>
-                {recording && (
+                {recording ? (
                   <span className="text-[10px] text-amber-300">
                     Detén la grabación para cambiar
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-[#10B981]/15 text-[#6EE7B7] border border-[#10B981]/35">
+                    MP4 Pro · 7.5 Mbps + Voz
                   </span>
                 )}
               </div>
@@ -1669,8 +1751,8 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
               </div>
             </section>
 
-            {/* Microphone & Live VU */}
-            <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2">
+            {/* Microphone, Remote Mic Source & Live VU */}
+            <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   {includeMic ? (
@@ -1680,11 +1762,11 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                   )}
                   <div className="min-w-0">
                     <div className="text-[12px] font-medium text-[#F1F5F9]">
-                      Grabar mi voz (Micrófono)
+                      Grabar mi voz (Compresor broadcast)
                     </div>
                     <div className="text-[10px] text-[#94A3B8]">
                       {includeMic
-                        ? 'Reducción de ruido y ganancia automática activadas'
+                        ? 'Filtro 85 Hz + compresor de estudio y ganancia automática'
                         : 'Se grabará el video en silencio'}
                     </div>
                   </div>
@@ -1703,10 +1785,55 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 </button>
               </div>
 
+              {onChangeAudioSource && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[9.5px] text-[#94A3B8]">
+                    <span>Fuente de voz</span>
+                    {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (
+                      <span className={hasRemoteMicEnabled ? 'text-[#34D399]' : 'text-[#94A3B8]'}>
+                        {hasRemoteMicEnabled ? 'Mic. remoto activo' : 'Mic. remoto en espera'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 bg-[#10141C] p-1 rounded-lg border border-white/[0.06]">
+                    {AUDIO_SOURCE_OPTIONS.map((opt) => {
+                      const currentSource: RecordingAudioSource = includeMic
+                        ? (audioSource ?? 'local')
+                        : 'none';
+                      const selected = currentSource === opt.id;
+                      const needsRemote = opt.id === 'remote' || opt.id === 'both';
+                      const remoteConnected =
+                        cameraSource === 'remote' && remoteCamState?.status === 'connected';
+                      return (
+                        <button
+                          key={opt.id}
+                          id={`btn-audio-source-${opt.id}`}
+                          type="button"
+                          disabled={recording || (needsRemote && !remoteConnected)}
+                          onClick={() => {
+                            onChangeAudioSource(opt.id);
+                            if (needsRemote && remoteConnected && !hasRemoteMicEnabled) {
+                              onSendRemoteControl?.({ type: 'setRemoteMic', enabled: true });
+                            }
+                          }}
+                          className={`h-6 rounded-md text-[9.5px] font-semibold transition disabled:opacity-40 ${
+                            selected
+                              ? 'bg-[#10B981]/22 text-[#6EE7B7] border border-[#10B981]/50'
+                              : 'text-[#94A3B8] hover:text-white border border-transparent'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {recording && includeMic && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] text-[#94A3B8]">
-                    <span>Nivel de voz en vivo</span>
+                    <span>{recordingPaused ? 'Grabación en pausa' : 'Nivel de voz en vivo'}</span>
                     <span className="text-[#10B981] font-mono">
                       {Math.round(audioLevel * 100)}%
                     </span>
@@ -1778,8 +1905,8 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="flex-1 space-y-1">
+              <div className="space-y-2">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="text-[#94A3B8]">Tamaño en pantalla</span>
                     <span className="text-[#E2E8F0] font-mono">{facecamConfig.sizePct}%</span>
@@ -1799,20 +1926,38 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                   />
                 </div>
 
-                <button
-                  onClick={() =>
-                    onChangeFacecamConfig((prev) => ({ ...prev, mirror: !prev.mirror }))
-                  }
-                  title="Efecto espejo horizontal"
-                  className={`h-8 px-2.5 rounded-lg text-[10px] font-medium border inline-flex items-center gap-1 shrink-0 ${
-                    facecamConfig.mirror
-                      ? 'bg-[#D4A853]/15 border-[#D4A853]/50 text-[#F3CF86]'
-                      : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8]'
-                  }`}
-                >
-                  <FlipHorizontal2 className="w-3.5 h-3.5" />
-                  Espejo
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() =>
+                      onChangeFacecamConfig((prev) => ({ ...prev, mirror: !prev.mirror }))
+                    }
+                    title="Efecto espejo horizontal"
+                    className={`h-8 px-2.5 rounded-lg text-[10px] font-medium border inline-flex items-center justify-center gap-1 ${
+                      facecamConfig.mirror
+                        ? 'bg-[#D4A853]/15 border-[#D4A853]/50 text-[#F3CF86]'
+                        : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8]'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                    Espejo
+                  </button>
+                  <button
+                    id="btn-toggle-auto-frame-record"
+                    type="button"
+                    onClick={() =>
+                      onChangeFacecamConfig((prev) => ({ ...prev, autoFrame: !prev.autoFrame }))
+                    }
+                    title="Encuadre inteligente Center Stage con seguimiento facial"
+                    className={`h-8 px-2.5 rounded-lg text-[10px] font-medium border inline-flex items-center justify-center gap-1 ${
+                      facecamConfig.autoFrame
+                        ? 'bg-[#38BDF8]/18 border-[#38BDF8]/55 text-[#7DD3FC]'
+                        : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8]'
+                    }`}
+                  >
+                    <ScanFace className="w-3.5 h-3.5" />
+                    Auto-encuadre IA
+                  </button>
+                </div>
               </div>
             </section>
           </div>
@@ -1826,21 +1971,38 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           {includeMic ? ' · Con voz' : ' · Sin voz'}
           {vbg.mode !== 'none' ? ' · Fondo IA' : ''}
         </span>
-        <button
-          id="btn-studio-record-now"
-          onClick={() => {
-            onStartStopRecording();
-            if (!recording) onClose();
-          }}
-          className={`h-8 px-3.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition shrink-0 ${
-            recording
-              ? 'bg-red-500 hover:bg-red-600 text-white'
-              : 'bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E]'
-          }`}
-        >
-          <Circle className="w-3 h-3 fill-current" />
-          {recording ? 'Detener grabación' : 'Iniciar grabación'}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {recording && onTogglePauseRecording && (
+            <button
+              id="btn-studio-pause-now"
+              type="button"
+              onClick={onTogglePauseRecording}
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition border ${
+                recordingPaused
+                  ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7] hover:bg-[#10B981]/30'
+                  : 'bg-[#181C24] border-white/15 text-[#E2E8F0] hover:border-amber-300/60'
+              }`}
+            >
+              {recordingPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              {recordingPaused ? 'Reanudar' : 'Pausar'}
+            </button>
+          )}
+          <button
+            id="btn-studio-record-now"
+            onClick={() => {
+              onStartStopRecording();
+              if (!recording) onClose();
+            }}
+            className={`h-8 px-3.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition shrink-0 ${
+              recording
+                ? 'bg-red-500 hover:bg-red-600 text-white'
+                : 'bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E]'
+            }`}
+          >
+            <Circle className="w-3 h-3 fill-current" />
+            {recording ? 'Detener grabación' : 'Iniciar grabación'}
+          </button>
+        </div>
       </div>
     </div>
   );
