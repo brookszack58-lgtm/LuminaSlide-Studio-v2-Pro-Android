@@ -59,7 +59,12 @@ import type {
 } from '../services/remoteCameraRtc';
 import { STUDIO_BACKGROUNDS } from '../data/studioBackgrounds';
 import { aiCameraEngine, type AICameraStatusSnapshot } from '../services/aiCameraEngine';
-import type { RecordingAudioSource, RecordingSourceMode } from '../services/videoRecorder';
+import type {
+  RecordingAspect,
+  RecordingAudioSource,
+  RecordingSourceMode,
+  VerticalLayoutMode,
+} from '../services/videoRecorder';
 
 type StudioTab = 'record' | 'beauty' | 'background';
 
@@ -114,6 +119,10 @@ interface CameraBeautyPopoverProps {
   onTogglePauseRecording?: () => void;
   recordingMode: RecordingSourceMode;
   onChangeRecordingMode: (mode: RecordingSourceMode) => void;
+  recordingAspect?: RecordingAspect;
+  onChangeRecordingAspect?: (aspect: RecordingAspect) => void;
+  verticalLayout?: VerticalLayoutMode;
+  onChangeVerticalLayout?: (layout: VerticalLayoutMode) => void;
   includeMic: boolean;
   onToggleMic: () => void;
   audioSource?: RecordingAudioSource;
@@ -159,6 +168,12 @@ const POSITION_OPTIONS: Array<{ id: FacecamPosition; label: string }> = [
   { id: 'bottom-right', label: 'Inf. Der' },
 ];
 
+const VERTICAL_LAYOUT_OPTIONS: Array<{ id: VerticalLayoutMode; label: string }> = [
+  { id: 'split', label: 'Dividida' },
+  { id: 'camera-card', label: 'Cámara Full' },
+  { id: 'slide-focus', label: 'Lámina Pro' },
+];
+
 export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   open,
   onClose,
@@ -167,6 +182,10 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   onTogglePauseRecording,
   recordingMode,
   onChangeRecordingMode,
+  recordingAspect = '16:9',
+  onChangeRecordingAspect,
+  verticalLayout = 'split',
+  onChangeVerticalLayout,
   includeMic,
   onToggleMic,
   audioSource,
@@ -1749,6 +1768,76 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                   </p>
                 </button>
               </div>
+
+              {onChangeRecordingAspect && (
+                <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#F1F5F9] inline-flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-[#D4A853]" />
+                      Formato de video (16:9 / 9:16)
+                    </span>
+                    <span className="text-[9.5px] font-mono text-[#94A3B8]">
+                      {recordingAspect === '9:16' ? '720×1280' : '1280×720'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      id="btn-aspect-16-9"
+                      type="button"
+                      disabled={recording}
+                      onClick={() => onChangeRecordingAspect('16:9')}
+                      className={`p-2 rounded-lg border text-left transition disabled:opacity-50 ${
+                        recordingAspect === '16:9'
+                          ? 'bg-[#D4A853]/15 border-[#D4A853]/60 text-white'
+                          : 'bg-[#10141C] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold">Horizontal 16:9</div>
+                      <div className="text-[9.5px] text-[#94A3B8]">YouTube · Clases · HD</div>
+                    </button>
+
+                    <button
+                      id="btn-aspect-9-16"
+                      type="button"
+                      disabled={recording}
+                      onClick={() => onChangeRecordingAspect('9:16')}
+                      className={`p-2 rounded-lg border text-left transition disabled:opacity-50 ${
+                        recordingAspect === '9:16'
+                          ? 'bg-[#EC4899]/18 border-[#EC4899]/60 text-white'
+                          : 'bg-[#10141C] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold">Vertical 9:16</div>
+                      <div className="text-[9.5px] text-[#94A3B8]">TikTok · Reels · Shorts</div>
+                    </button>
+                  </div>
+
+                  {recordingAspect === '9:16' && onChangeVerticalLayout && (
+                    <div className="space-y-1 pt-0.5">
+                      <span className="text-[9.5px] text-[#94A3B8]">Diseño 9:16</span>
+                      <div className="grid grid-cols-3 gap-1 bg-[#10141C] p-1 rounded-lg border border-white/[0.06]">
+                        {VERTICAL_LAYOUT_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            id={`btn-vertical-layout-${opt.id}`}
+                            type="button"
+                            disabled={recording}
+                            onClick={() => onChangeVerticalLayout(opt.id)}
+                            className={`h-6 rounded-md text-[9.5px] font-semibold transition disabled:opacity-50 ${
+                              verticalLayout === opt.id
+                                ? 'bg-[#EC4899]/24 text-[#F9A8D4] border border-[#EC4899]/55'
+                                : 'text-[#94A3B8] hover:text-white border border-transparent'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             {/* Microphone, Remote Mic Source & Live VU */}
@@ -1967,7 +2056,11 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
       {/* Footer Quick Action */}
       <div className="px-4 py-3 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
         <span className="text-[10px] text-[#94A3B8] truncate">
-          {recordingMode === 'screen' ? 'Pantalla/Pestaña' : 'Escena 16:9 HD'}
+          {recordingMode === 'screen'
+            ? 'Pantalla/Pestaña'
+            : recordingAspect === '9:16'
+              ? 'Vertical 9:16 HD'
+              : 'Escena 16:9 HD'}
           {includeMic ? ' · Con voz' : ' · Sin voz'}
           {vbg.mode !== 'none' ? ' · Fondo IA' : ''}
         </span>

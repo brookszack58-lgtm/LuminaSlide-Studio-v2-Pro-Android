@@ -64,6 +64,15 @@ export interface LuminaNativeBridgeApi {
   beginFileSave(fileName: string, mimeType: string): string;
   appendFileChunk(transferId: string, base64Chunk: string): boolean;
   finishFileSave(transferId: string, shareSheet: boolean): string;
+  finishFileSaveWithMode?(transferId: string, destination: string, shareSheet: boolean): string;
+  trimAndFinishTransferAsync?(
+    reqId: string,
+    transferId: string,
+    startMs: number,
+    endMs: number,
+    destination: string,
+    shareSheet: boolean
+  ): void;
   startWifiSignalingHost(): string;
   stopWifiSignalingHost(): void;
   setWifiSignalingOffer(sdp: string): void;
@@ -89,6 +98,12 @@ declare global {
       ok: boolean,
       status: number,
       body: string
+    ) => void;
+    __luminaTrimCallback?: (
+      reqId: string,
+      ok: boolean,
+      message: string,
+      bytes: number
     ) => void;
   }
 }
@@ -461,30 +476,46 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function saveBlobCrossPlatform(
-  blob: Blob,
-  filename: string,
-  shareSheet = false
-): Promise<void> {
-  const bridge = getBridge();
-  if (bridge && typeof bridge.beginFileSave === 'function') {
-    const mimeType = blob.type || 'application/octet-stream';
-    const transferId = bridge.beginFileSave(filename, mimeType);
-    if (transferId) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const chunkSize = 384 * 1024;
-      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
-        const ok = bridge.appendFileChunk(transferId, uint8ToBase64(slice));
-        if (!ok) {
-          throw new Error('Error al guardar fragmento de archivo en Android.');
-        }
+export type SaveDestination = 'gallery' | 'downloads' | 'share-only';
+
+const pendingTrimRequests = new Map<
+  string,
+  (res: { ok: boolean; message: string; bytes: number }) => void
+>();
+let trimReqCounter = 0;
+
+function ensureTrimCallbackInstalled() {
+  if (typeof window === 'undefined') return;
+  if (!window.__luminaTrimCallback) {
+    window.__luminaTrimCallback = (reqId, ok, message, bytes) => {
+      const cb = pendingTrimRequests.get(reqId);
+      if (cb) {
+        pendingTrimRequests.delete(reqId);
+        cb({ ok: Boolean(ok), message: String(message || ''), bytes: Number(bytes) || 0 });
       }
-      bridge.finishFileSave(transferId, shareSheet);
-      return;
+    };
+  }
+}
+
+async function uploadBlobToNativeTransfer(blob: Blob, filename: string): Promise<string | null> {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.beginFileSave !== 'function') return null;
+  const mimeType = blob.type || 'application/octet-stream';
+  const transferId = bridge.beginFileSave(filename, mimeType);
+  if (!transferId) return null;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 384 * 1024;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
+    const ok = bridge.appendFileChunk(transferId, uint8ToBase64(slice));
+    if (!ok) {
+      throw new Error('Error al guardar fragmento de archivo en Android.');
     }
   }
+  return transferId;
+}
 
+function triggerWebDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -493,4 +524,106 @@ export async function saveBlobCrossPlatform(
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export async function saveBlobCrossPlatform(
+  blob: Blob,
+  filename: string,
+  shareSheet = false
+): Promise<void> {
+  const bridge = getBridge();
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (bridge && transferId) {
+    bridge.finishFileSave(transferId, shareSheet);
+    return;
+  }
+  triggerWebDownload(blob, filename);
+}
+
+export async function saveVideoToGalleryCrossPlatform(
+  blob: Blob,
+  filename: string
+): Promise<void> {
+  const bridge = getBridge();
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (bridge && transferId) {
+    if (typeof bridge.finishFileSaveWithMode === 'function') {
+      bridge.finishFileSaveWithMode(transferId, 'gallery', false);
+    } else {
+      bridge.finishFileSave(transferId, false);
+    }
+    return;
+  }
+  triggerWebDownload(blob, filename);
+}
+
+export async function shareVideoCrossPlatform(
+  blob: Blob,
+  filename: string
+): Promise<void> {
+  const bridge = getBridge();
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (bridge && transferId) {
+    if (typeof bridge.finishFileSaveWithMode === 'function') {
+      bridge.finishFileSaveWithMode(transferId, 'share-only', true);
+    } else {
+      bridge.finishFileSave(transferId, true);
+    }
+    return;
+  }
+
+  // Web Share API fallback (works on mobile browsers supporting file sharing)
+  try {
+    const cleanMime = (blob.type || 'video/mp4').split(';')[0].trim() || 'video/mp4';
+    const file = new File([blob], filename, { type: cleanMime });
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: filename });
+      return;
+    }
+  } catch {
+    // Fall back to direct download if user cancelled or API unsupported
+  }
+  triggerWebDownload(blob, filename);
+}
+
+export async function trimAndExportVideoNative(
+  blob: Blob,
+  filename: string,
+  startMs: number,
+  endMs: number,
+  destination: SaveDestination,
+  shareSheet: boolean
+): Promise<{ ok: boolean; message: string; bytes: number } | null> {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.trimAndFinishTransferAsync !== 'function') return null;
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (!transferId) return null;
+
+  ensureTrimCallbackInstalled();
+  return new Promise((resolve) => {
+    const reqId = `trim_${Date.now()}_${++trimReqCounter}`;
+    const timer = window.setTimeout(() => {
+      if (pendingTrimRequests.delete(reqId)) {
+        resolve({ ok: false, message: 'Tiempo de espera agotado al recortar el video.', bytes: 0 });
+      }
+    }, 60000);
+    pendingTrimRequests.set(reqId, (res) => {
+      window.clearTimeout(timer);
+      resolve(res);
+    });
+    try {
+      bridge.trimAndFinishTransferAsync!(
+        reqId,
+        transferId,
+        Math.max(0, Math.round(startMs)),
+        Math.max(500, Math.round(endMs)),
+        destination,
+        shareSheet
+      );
+    } catch {
+      window.clearTimeout(timer);
+      pendingTrimRequests.delete(reqId);
+      resolve({ ok: false, message: 'Error al invocar el recortador nativo en Android.', bytes: 0 });
+    }
+  });
 }

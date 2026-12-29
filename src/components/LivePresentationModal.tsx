@@ -12,6 +12,7 @@ import {
   ExternalLink,
   EyeOff,
   Flashlight,
+  Loader2,
   Maximize2,
   Mic,
   MicOff,
@@ -22,7 +23,10 @@ import {
   Pencil,
   Play,
   RotateCcw,
+  Scissors,
+  Share2,
   SlidersHorizontal,
+  Smartphone,
   SplitSquareHorizontal,
   Square,
   Video,
@@ -43,12 +47,15 @@ import {
 import { getTransitionConfig } from '../utils/transitions';
 import { renderFullSlideToCanvas } from '../services/exporters';
 import {
-  downloadVideoBlob,
+  clampTrimRange,
+  exportCompletedRecording,
   startLiveStudioRecording,
   type CompletedRecording,
   type LiveStudioRecordingHandle,
+  type RecordingAspect,
   type RecordingAudioSource,
   type RecordingSourceMode,
+  type VerticalLayoutMode,
 } from '../services/videoRecorder';
 import {
   DEFAULT_FACECAM_CONFIG,
@@ -636,12 +643,19 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [recording, setRecording] = useState(false);
   const [recordingPaused, setRecordingPaused] = useState(false);
   const [recordingMode, setRecordingMode] = useState<RecordingSourceMode>('stage');
+  const [recordingAspect, setRecordingAspect] = useState<RecordingAspect>('16:9');
+  const [verticalLayout, setVerticalLayout] = useState<VerticalLayoutMode>('split');
   const [includeMic, setIncludeMic] = useState(true);
   const [audioSource, setAudioSource] = useState<RecordingAudioSource>('local');
   const [recordingSec, setRecordingSec] = useState(0);
   const [audioLevel, setAudioLevel] = useState(0);
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [completedRecording, setCompletedRecording] = useState<CompletedRecording | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [trimStartSec, setTrimStartSec] = useState(0);
+  const [trimEndSec, setTrimEndSec] = useState(0);
+  const [previewDurationSec, setPreviewDurationSec] = useState(0);
+  const [exportBusy, setExportBusy] = useState<'gallery' | 'share' | null>(null);
   const [studioPopoverOpen, setStudioPopoverOpen] = useState(false);
   const [liveNotice, setLiveNotice] = useState<{
     msg: string;
@@ -1290,6 +1304,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       const handle = await startLiveStudioRecording({
         projectName: project.name,
         mode: recordingMode,
+        aspect: recordingAspect,
+        verticalLayout,
         includeMic: effectiveAudioSource !== 'none',
         audioSource: effectiveAudioSource,
         remoteAudioStream: remoteAudioStreamRef.current,
@@ -1330,14 +1346,16 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               : handle.hasMicAudio
                 ? 'tu voz'
                 : null;
+        const formatLabel =
+          handle.aspect === '9:16' ? 'Vertical 9:16 HD' : 'escena 16:9 HD';
         showNotice(
           recordingMode === 'screen'
             ? audioLabel
               ? `Grabando pantalla + ${audioLabel} en vivo`
               : 'Grabando pantalla en vivo'
             : audioLabel
-              ? `Grabando escena 16:9 HD + ${audioLabel} (MP4 Pro)`
-              : 'Grabando escena 16:9 HD (MP4 Pro)',
+              ? `Grabando ${formatLabel} + ${audioLabel} (MP4 Pro)`
+              : `Grabando ${formatLabel} (MP4 Pro)`,
           'info'
         );
       }
@@ -1349,6 +1367,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   }, [
     recording,
     recordingMode,
+    recordingAspect,
+    verticalLayout,
     includeMic,
     audioSource,
     cameraSource,
@@ -1356,6 +1376,46 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     finishRecording,
     showNotice,
   ]);
+
+  useEffect(() => {
+    if (!completedRecording) {
+      setPreviewDurationSec(0);
+      setTrimStartSec(0);
+      setTrimEndSec(0);
+      setExportBusy(null);
+      return;
+    }
+    const dur = Math.max(1, Number((completedRecording.durationMs / 1000).toFixed(2)));
+    setPreviewDurationSec(dur);
+    setTrimStartSec(0);
+    setTrimEndSec(dur);
+    setExportBusy(null);
+  }, [completedRecording]);
+
+  const handleExportRecording = useCallback(
+    async (destination: 'gallery' | 'share-only') => {
+      if (!completedRecording || exportBusy) return;
+      setExportBusy(destination === 'gallery' ? 'gallery' : 'share');
+      try {
+        const res = await exportCompletedRecording(completedRecording, {
+          destination,
+          startSec: trimStartSec,
+          endSec: trimEndSec,
+          durationSec: Math.max(0.5, previewDurationSec || completedRecording.durationMs / 1000),
+        });
+        showNotice(res.message, 'info');
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo exportar o compartir el video.';
+        showNotice(msg, 'error');
+      } finally {
+        setExportBusy(null);
+      }
+    },
+    [completedRecording, exportBusy, trimStartSec, trimEndSec, previewDurationSec, showNotice]
+  );
 
   slideActionsRef.current = {
     goNext,
@@ -1672,8 +1732,31 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             </button>
           </div>
 
-          {/* Primary Record Button with Live REC Timer & Audio Level */}
+          {/* Primary Record Button with 1-Tap 16:9 / 9:16 Toggle, REC Timer & Audio Level */}
           <div className="inline-flex items-center gap-1">
+            {recordingMode !== 'screen' && (
+              <button
+                id="btn-live-aspect-toggle"
+                type="button"
+                disabled={recording}
+                onClick={() =>
+                  setRecordingAspect((prev) => (prev === '16:9' ? '9:16' : '16:9'))
+                }
+                title={
+                  recordingAspect === '9:16'
+                    ? 'Cambiar a formato Horizontal 16:9 (YouTube / Clases)'
+                    : 'Cambiar a formato Vertical 9:16 (TikTok / Reels / Shorts)'
+                }
+                className={`h-8 px-2 rounded-md border text-[10.5px] font-semibold font-mono inline-flex items-center gap-1 transition disabled:opacity-45 ${
+                  recordingAspect === '9:16'
+                    ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
+                    : 'bg-[#181C24] border-white/[0.1] text-[#CBD5E1] hover:border-[#D4A853]/50 hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3 h-3 shrink-0" />
+                <span>{recordingAspect}</span>
+              </button>
+            )}
             <button
               id="btn-live-record"
               onClick={toggleRecording}
@@ -1682,7 +1765,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                   ? 'Detener grabación y previsualizar video'
                   : recordingMode === 'screen'
                     ? 'Grabar pantalla/pestaña con voz'
-                    : 'Grabar escena 16:9 HD con voz'
+                    : recordingAspect === '9:16'
+                      ? 'Grabar Vertical 9:16 (TikTok/Reels/Shorts) con voz'
+                      : 'Grabar escena 16:9 HD con voz'
               }
               className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition ${
                 recording
@@ -1733,7 +1818,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               ) : (
                 <>
                   <Circle className="w-3 h-3 text-red-400 fill-red-400 shrink-0" />
-                  <span>{recordingMode === 'screen' ? 'Grabar Pantalla' : 'Grabar'}</span>
+                  <span>
+                    {recordingMode === 'screen'
+                      ? 'Grabar Pantalla'
+                      : recordingAspect === '9:16'
+                        ? 'Grabar 9:16'
+                        : 'Grabar'}
+                  </span>
                 </>
               )}
             </button>
@@ -2100,6 +2191,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onTogglePauseRecording={togglePauseRecording}
         recordingMode={recordingMode}
         onChangeRecordingMode={setRecordingMode}
+        recordingAspect={recordingAspect}
+        onChangeRecordingAspect={setRecordingAspect}
+        verticalLayout={verticalLayout}
+        onChangeVerticalLayout={setVerticalLayout}
         includeMic={includeMic}
         onToggleMic={() => {
           setIncludeMic((prev) => {
@@ -2142,94 +2237,281 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onSwitchNativeLens={handleSwitchNativeLens}
       />
 
-      {/* Post-Recording Verification & Download Modal */}
-      {completedRecording && (
-        <div
-          id="modal-recording-preview"
-          className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-3xl rounded-2xl bg-[#11141A] border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
-            <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#0E1117] flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981]">
-                  <CheckCircle2 className="w-4 h-4" />
-                </span>
-                <div>
-                  <h3 className="text-[14px] font-semibold text-white">
-                    Grabación lista para revisar y descargar
-                  </h3>
-                  <p className="text-[11px] text-[#94A3B8]">
-                    Reproduce el video aquí mismo para verificar imagen, duración y audio
-                  </p>
+      {/* Post-Recording Verification, Fast Trim, Gallery Save & Native Share Modal */}
+      {completedRecording && (() => {
+        const effectiveDur = Math.max(0.5, previewDurationSec || completedRecording.durationMs / 1000);
+        const trimInfo = clampTrimRange(trimStartSec, trimEndSec || effectiveDur, effectiveDur);
+        const trimmedLen = Math.max(0.5, trimInfo.endSec - trimInfo.startSec);
+        const leftPct = effectiveDur > 0 ? Math.max(0, Math.min(100, (trimInfo.startSec / effectiveDur) * 100)) : 0;
+        const widthPct = effectiveDur > 0 ? Math.max(1, Math.min(100 - leftPct, (trimmedLen / effectiveDur) * 100)) : 100;
+        const isVertical = completedRecording.aspect === '9:16';
+
+        return (
+          <div
+            id="modal-recording-preview"
+            className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-3xl rounded-2xl bg-[#11141A] border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+              <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#0E1117] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981]">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-[14px] font-semibold text-white">
+                      Grabación lista para recortar, guardar o compartir
+                    </h3>
+                    <p className="text-[11px] text-[#94A3B8]">
+                      Guarda directo en Galería (Movies/LuminaSlide) o comparte por WhatsApp, TikTok o Drive
+                    </p>
+                  </div>
+                </div>
+                <button
+                  disabled={exportBusy !== null}
+                  onClick={closeCompletedPreview}
+                  className="w-8 h-8 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div className="rounded-xl overflow-hidden bg-black border border-white/[0.1] flex items-center justify-center">
+                  <video
+                    ref={previewVideoRef}
+                    id="recorded-video-player"
+                    src={completedRecording.url}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const vid = e.currentTarget;
+                      if (Number.isFinite(vid.duration) && vid.duration > 0.5) {
+                        const dur = Number(vid.duration.toFixed(2));
+                        setPreviewDurationSec(dur);
+                        setTrimStartSec((prev) => Math.max(0, Math.min(dur - 0.5, prev)));
+                        setTrimEndSec(dur);
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      const vid = e.currentTarget;
+                      if (
+                        trimInfo.isTrimmed &&
+                        !vid.paused &&
+                        vid.currentTime >= trimInfo.endSec - 0.04
+                      ) {
+                        vid.pause();
+                        vid.currentTime = trimInfo.startSec;
+                      }
+                    }}
+                    className={`w-full bg-black ${isVertical ? 'max-h-[46dvh] w-auto' : 'max-h-[48dvh]'}`}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#E2E8F0] font-mono tabular-nums">
+                    Duración: {formatDuration(Math.max(1, Math.round(effectiveDur)))}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#CBD5E1] font-mono">
+                    {(completedRecording.blob.size / (1024 * 1024)).toFixed(2)} MB (.
+                    {completedRecording.fileExt})
+                  </span>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 ${
+                      isVertical
+                        ? 'bg-[#EC4899]/15 border-[#EC4899]/35 text-[#F9A8D4]'
+                        : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1]'
+                    }`}
+                  >
+                    {isVertical ? (
+                      <Smartphone className="w-3.5 h-3.5" />
+                    ) : (
+                      <Monitor className="w-3.5 h-3.5 text-[#D4A853]" />
+                    )}
+                    {completedRecording.mode === 'screen'
+                      ? 'Pantalla / Pestaña'
+                      : isVertical
+                        ? `Vertical 9:16 · ${completedRecording.width}×${completedRecording.height}`
+                        : `Horizontal 16:9 · ${completedRecording.width}×${completedRecording.height}`}
+                  </span>
+                  {completedRecording.hasAudio ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 text-[#34D399] inline-flex items-center gap-1">
+                      <Mic className="w-3.5 h-3.5" />
+                      {completedRecording.hasMicAudio ? 'Voz grabada' : 'Audio de pestaña'}
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 inline-flex items-center gap-1">
+                      <MicOff className="w-3.5 h-3.5" />
+                      Solo video (sin micrófono)
+                    </span>
+                  )}
+                </div>
+
+                {/* Fast Lossless Clip Trimmer */}
+                <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[12px] font-semibold text-[#F1F5F9]">
+                      <Scissors className="w-3.5 h-3.5 text-[#D4A853]" />
+                      <span>Recorte rápido (Inicio / Fin)</span>
+                      {trimInfo.isTrimmed && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#D4A853]/18 border border-[#D4A853]/40 text-[9.5px] font-mono text-[#F3CF86]">
+                          Sin pérdida
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-[#CBD5E1]">
+                      <span>Inicio: {trimInfo.startSec.toFixed(1)}s</span>
+                      <span className="text-[#475569]">·</span>
+                      <span>Fin: {trimInfo.endSec.toFixed(1)}s</span>
+                      <span className="text-[#475569]">·</span>
+                      <span className="text-[#34D399]">Final: {trimmedLen.toFixed(1)}s</span>
+                    </div>
+                  </div>
+
+                  {/* Visual selected range bar */}
+                  <div className="relative h-2 rounded-full bg-[#090B0E] border border-white/[0.06] overflow-hidden">
+                    <div
+                      className="absolute top-0 bottom-0 rounded-full bg-gradient-to-r from-[#D4A853] to-[#10B981]"
+                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1 text-[10.5px] text-[#94A3B8]">
+                      <div className="flex items-center justify-between">
+                        <span>Punto de inicio</span>
+                        <span className="font-mono text-[#F3CF86]">{trimInfo.startSec.toFixed(1)}s</span>
+                      </div>
+                      <input
+                        id="input-trim-start"
+                        type="range"
+                        min={0}
+                        max={effectiveDur}
+                        step={0.1}
+                        disabled={exportBusy !== null}
+                        value={trimInfo.startSec}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          const clamped = clampTrimRange(next, trimInfo.endSec, effectiveDur);
+                          setTrimStartSec(clamped.startSec);
+                          setTrimEndSec(clamped.endSec);
+                          if (previewVideoRef.current) {
+                            previewVideoRef.current.currentTime = clamped.startSec;
+                          }
+                        }}
+                        className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="space-y-1 text-[10.5px] text-[#94A3B8]">
+                      <div className="flex items-center justify-between">
+                        <span>Punto final</span>
+                        <span className="font-mono text-[#34D399]">{trimInfo.endSec.toFixed(1)}s</span>
+                      </div>
+                      <input
+                        id="input-trim-end"
+                        type="range"
+                        min={0}
+                        max={effectiveDur}
+                        step={0.1}
+                        disabled={exportBusy !== null}
+                        value={trimInfo.endSec}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          const clamped = clampTrimRange(trimInfo.startSec, next, effectiveDur);
+                          setTrimStartSec(clamped.startSec);
+                          setTrimEndSec(clamped.endSec);
+                          if (previewVideoRef.current) {
+                            previewVideoRef.current.currentTime = Math.max(
+                              clamped.startSec,
+                              clamped.endSec - 0.1
+                            );
+                          }
+                        }}
+                        className="w-full accent-[#10B981] h-1.5 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      id="btn-trim-preview"
+                      type="button"
+                      disabled={exportBusy !== null}
+                      onClick={() => {
+                        const vid = previewVideoRef.current;
+                        if (!vid) return;
+                        vid.currentTime = trimInfo.startSec;
+                        void vid.play().catch(() => {});
+                      }}
+                      className="h-7 px-3 rounded-lg bg-[#0F131A] hover:bg-[#222834] border border-white/[0.1] text-[11px] font-medium text-[#E2E8F0] inline-flex items-center gap-1.5 disabled:opacity-45"
+                    >
+                      <Play className="w-3 h-3 text-[#D4A853]" />
+                      Probar recorte
+                    </button>
+                    <button
+                      id="btn-trim-reset"
+                      type="button"
+                      disabled={exportBusy !== null || !trimInfo.isTrimmed}
+                      onClick={() => {
+                        setTrimStartSec(0);
+                        setTrimEndSec(effectiveDur);
+                        if (previewVideoRef.current) {
+                          previewVideoRef.current.currentTime = 0;
+                        }
+                      }}
+                      className="h-7 px-3 rounded-lg bg-[#0F131A] hover:bg-[#222834] border border-white/[0.08] text-[11px] font-medium text-[#94A3B8] hover:text-white inline-flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restablecer
+                    </button>
+                  </div>
                 </div>
               </div>
-              <button
-                onClick={closeCompletedPreview}
-                className="w-8 h-8 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="p-5 space-y-4 overflow-y-auto">
-              <div className="rounded-xl overflow-hidden bg-black border border-white/[0.1]">
-                <video
-                  id="recorded-video-player"
-                  src={completedRecording.url}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-[52dvh] bg-black"
-                />
+              <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0E1117] flex flex-wrap items-center justify-between gap-2">
+                <button
+                  disabled={exportBusy !== null}
+                  onClick={closeCompletedPreview}
+                  className="h-9 px-4 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[12px] font-medium text-[#CBD5E1] hover:text-white disabled:opacity-40"
+                >
+                  Cerrar y volver
+                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    id="btn-share-recording"
+                    type="button"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleExportRecording('share-only')}
+                    className="h-9 px-4 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-[#38BDF8]/45 text-[#7DD3FC] text-[12px] font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {exportBusy === 'share' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Share2 className="w-4 h-4" />
+                    )}
+                    {trimInfo.isTrimmed ? 'Compartir recorte' : 'Compartir'}
+                  </button>
+                  <button
+                    id="btn-save-gallery"
+                    type="button"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleExportRecording('gallery')}
+                    className="h-9 px-5 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[12px] font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {exportBusy === 'gallery' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    {trimInfo.isTrimmed ? 'Guardar recorte en Galería' : 'Guardar en Galería'}
+                  </button>
+                </div>
               </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#E2E8F0] font-mono tabular-nums">
-                  Duración: {formatDuration(Math.max(1, Math.round(completedRecording.durationMs / 1000)))}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#CBD5E1] font-mono">
-                  {(completedRecording.blob.size / (1024 * 1024)).toFixed(2)} MB (.
-                  {completedRecording.fileExt})
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#CBD5E1] inline-flex items-center gap-1">
-                  <Monitor className="w-3.5 h-3.5 text-[#D4A853]" />
-                  {completedRecording.mode === 'screen' ? 'Pantalla / Pestaña' : 'Escena 16:9 HD'}
-                </span>
-                {completedRecording.hasAudio ? (
-                  <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 text-[#34D399] inline-flex items-center gap-1">
-                    <Mic className="w-3.5 h-3.5" />
-                    {completedRecording.hasMicAudio ? 'Voz grabada' : 'Audio de pestaña'}
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 inline-flex items-center gap-1">
-                    <MicOff className="w-3.5 h-3.5" />
-                    Solo video (sin micrófono)
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0E1117] flex flex-wrap items-center justify-between gap-2">
-              <button
-                onClick={closeCompletedPreview}
-                className="h-9 px-4 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[12px] font-medium text-[#CBD5E1] hover:text-white"
-              >
-                Cerrar y volver
-              </button>
-              <button
-                id="btn-download-recording"
-                onClick={() =>
-                  downloadVideoBlob(completedRecording.blob, completedRecording.fileName)
-                }
-                className="h-9 px-5 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[12px] font-semibold inline-flex items-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                Descargar video (.{completedRecording.fileExt})
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

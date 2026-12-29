@@ -8,13 +8,21 @@ import {
   drawBeautifiedCameraFrame,
   drawProcessedFacecamToContext,
   type FacecamConfig,
+  type FacecamRect,
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from './aiCameraEngine';
 import { injectWebmDuration } from '../utils/webmDuration';
-import { saveBlobCrossPlatform } from '../utils/nativeBridge';
+import {
+  saveBlobCrossPlatform,
+  saveVideoToGalleryCrossPlatform,
+  shareVideoCrossPlatform,
+  trimAndExportVideoNative,
+} from '../utils/nativeBridge';
 
 export type RecordingSourceMode = 'stage' | 'screen';
 export type RecordingAudioSource = 'local' | 'remote' | 'both' | 'none';
+export type RecordingAspect = '16:9' | '9:16';
+export type VerticalLayoutMode = 'split' | 'camera-card' | 'slide-focus';
 
 export interface LiveStrokeFrame {
   color: string;
@@ -48,6 +56,9 @@ export interface CompletedRecording {
   hasMicAudio: boolean;
   hasSystemAudio: boolean;
   mode: RecordingSourceMode;
+  aspect: RecordingAspect;
+  width: number;
+  height: number;
   fileName: string;
 }
 
@@ -64,6 +75,135 @@ export interface LiveStudioRecordingHandle {
   audioSourceUsed: RecordingAudioSource;
   micWarning: string | null;
   mode: RecordingSourceMode;
+  aspect: RecordingAspect;
+}
+
+export function resolveRecordingDimensions(aspect: RecordingAspect): {
+  width: number;
+  height: number;
+} {
+  return aspect === '9:16'
+    ? { width: 720, height: 1280 }
+    : { width: 1280, height: 720 };
+}
+
+export interface VerticalLayoutRects {
+  cameraRect: FacecamRect | null;
+  slideRect: { x: number; y: number; w: number; h: number; radius: number };
+  isCameraUnderSlide: boolean;
+  dividerY: number | null;
+}
+
+export function computeVerticalLayoutRects(
+  width: number,
+  height: number,
+  layout: VerticalLayoutMode,
+  hasCamera: boolean
+): VerticalLayoutRects {
+  if (!hasCamera) {
+    const sw = width - 32;
+    const sh = Math.round((sw * 9) / 16);
+    return {
+      cameraRect: null,
+      slideRect: {
+        x: 16,
+        y: Math.round((height - sh) / 2),
+        w: sw,
+        h: sh,
+        radius: 18,
+      },
+      isCameraUnderSlide: false,
+      dividerY: null,
+    };
+  }
+
+  if (layout === 'camera-card') {
+    const sw = Math.round(width * 0.88);
+    const sh = Math.round((sw * 9) / 16);
+    return {
+      cameraRect: { x: 0, y: 0, w: width, h: height, radius: 0 },
+      slideRect: {
+        x: Math.round((width - sw) / 2),
+        y: height - sh - Math.round(height * 0.1),
+        w: sw,
+        h: sh,
+        radius: 20,
+      },
+      isCameraUnderSlide: true,
+      dividerY: null,
+    };
+  }
+
+  if (layout === 'slide-focus') {
+    const sw = width - 28;
+    const sh = Math.round((sw * 9) / 16);
+    const cw = Math.round(width * 0.56);
+    const ch = Math.round(height * 0.34);
+    return {
+      cameraRect: {
+        x: Math.round((width - cw) / 2),
+        y: Math.round(height * 0.55),
+        w: cw,
+        h: ch,
+        radius: 26,
+      },
+      slideRect: {
+        x: 14,
+        y: Math.round(height * 0.14),
+        w: sw,
+        h: sh,
+        radius: 16,
+      },
+      isCameraUnderSlide: false,
+      dividerY: null,
+    };
+  }
+
+  // Default: 'split' — Camera top 54%, Slide bottom 46%
+  const splitY = Math.round(height * 0.54);
+  const sw = width - 40;
+  const sh = Math.round((sw * 9) / 16);
+  const bottomH = height - splitY;
+  return {
+    cameraRect: { x: 0, y: 0, w: width, h: splitY, radius: 0 },
+    slideRect: {
+      x: 20,
+      y: splitY + Math.round((bottomH - sh) / 2),
+      w: sw,
+      h: sh,
+      radius: 18,
+    },
+    isCameraUnderSlide: false,
+    dividerY: splitY,
+  };
+}
+
+export function clampTrimRange(
+  startSec: number,
+  endSec: number,
+  durationSec: number,
+  minLenSec = 0.5
+): { startSec: number; endSec: number; isTrimmed: boolean } {
+  const dur = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+  if (dur <= minLenSec) {
+    return { startSec: 0, endSec: dur, isTrimmed: false };
+  }
+  const s = Math.max(0, Math.min(dur - minLenSec, Number.isFinite(startSec) ? startSec : 0));
+  const e = Math.max(s + minLenSec, Math.min(dur, Number.isFinite(endSec) ? endSec : dur));
+  const isTrimmed = s > 0.08 || e < dur - 0.08;
+  return {
+    startSec: Number(s.toFixed(2)),
+    endSec: Number(e.toFixed(2)),
+    isTrimmed,
+  };
+}
+
+export function buildTrimmedFileName(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  if (dot > 0) {
+    return `${fileName.slice(0, dot)}_Recorte${fileName.slice(dot)}`;
+  }
+  return `${fileName}_Recorte`;
 }
 
 export function pickSupportedMime(
@@ -409,6 +549,8 @@ function drawStageOverlaysToCanvas(
 export interface StartLiveStudioRecordingOptions {
   projectName: string;
   mode: RecordingSourceMode;
+  aspect?: RecordingAspect;
+  verticalLayout?: VerticalLayoutMode;
   includeMic: boolean;
   audioSource?: RecordingAudioSource;
   remoteAudioStream?: MediaStream | null;
@@ -418,10 +560,10 @@ export interface StartLiveStudioRecordingOptions {
 }
 
 /**
- * Starts a reliable 1280×720 30fps live studio recording:
+ * Starts a reliable 30fps live studio recording in 16:9 (1280×720) or vertical 9:16 (720×1280):
  * - Prefers MP4 (H.264/AAC) ready for WhatsApp & social media, falling back to WebM
- * - Supports Clean 16:9 Presentation Stage OR Screen/Tab capture (`getDisplayMedia`)
- * - Composites the live beautified Facecam PiP overlay (including Center Stage & remote 1080p)
+ * - Supports Clean Presentation Stage (16:9 / 9:16 Reels-TikTok layouts) OR Screen/Tab capture
+ * - Composites the live beautified Facecam overlay (including Center Stage & remote 1080p)
  * - Mixes local and/or remote phone microphone through a broadcast voice compressor chain
  * - Supports true Pause / Resume with accurate active duration tracking
  */
@@ -432,14 +574,24 @@ export async function startLiveStudioRecording(
     throw new Error('Tu navegador no admite grabación de video (MediaRecorder).');
   }
 
-  const width = 1280;
-  const height = 720;
+  const aspect: RecordingAspect = options.aspect ?? '16:9';
+  const verticalLayout: VerticalLayoutMode = options.verticalLayout ?? 'split';
+  const { width, height } = resolveRecordingDimensions(aspect);
   const outCanvas = document.createElement('canvas');
   outCanvas.width = width;
   outCanvas.height = height;
   const ctx = outCanvas.getContext('2d', { alpha: false });
   if (!ctx) {
     throw new Error('No se pudo inicializar el lienzo de grabación.');
+  }
+
+  // Offscreen 16:9 slide stage used when recording vertical 9:16 so transitions, zoom & overlays stay crisp
+  const slideStageCanvas = aspect === '9:16' ? document.createElement('canvas') : null;
+  let slideStageCtx: CanvasRenderingContext2D | null = null;
+  if (slideStageCanvas) {
+    slideStageCanvas.width = 1280;
+    slideStageCanvas.height = 720;
+    slideStageCtx = slideStageCanvas.getContext('2d', { alpha: false });
   }
 
   let displayStream: MediaStream | null = null;
@@ -632,95 +784,176 @@ export async function startLiveStudioRecording(
   let pausedAccumMs = 0;
   const beautyBuffers = createBeautyScratchBuffers();
 
-  const paintFrame = () => {
-    const state = options.getFrameState();
+  const drawRoundedCard = (
+    targetCtx: CanvasRenderingContext2D,
+    src: HTMLCanvasElement,
+    rect: { x: number; y: number; w: number; h: number; radius: number }
+  ) => {
+    targetCtx.save();
+    targetCtx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+    targetCtx.shadowBlur = 24;
+    targetCtx.shadowOffsetY = 10;
+    targetCtx.beginPath();
+    targetCtx.roundRect(rect.x, rect.y, rect.w, rect.h, rect.radius);
+    targetCtx.fillStyle = '#090B0E';
+    targetCtx.fill();
+    targetCtx.restore();
 
-    ctx.save();
-    ctx.fillStyle = '#07090D';
-    ctx.fillRect(0, 0, width, height);
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.roundRect(rect.x, rect.y, rect.w, rect.h, rect.radius);
+    targetCtx.clip();
+    targetCtx.drawImage(src, rect.x, rect.y, rect.w, rect.h);
+    targetCtx.restore();
 
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.roundRect(rect.x, rect.y, rect.w, rect.h, rect.radius);
+    targetCtx.lineWidth = 2;
+    targetCtx.strokeStyle = 'rgba(212, 168, 83, 0.6)';
+    targetCtx.stroke();
+    targetCtx.restore();
+  };
+
+  const renderSlideInto = (
+    targetCtx: CanvasRenderingContext2D,
+    tw: number,
+    th: number,
+    state: LiveRecordingFrameState
+  ) => {
+    targetCtx.fillStyle = '#07090D';
+    targetCtx.fillRect(0, 0, tw, th);
     if (options.mode === 'screen' && displayVideo && displayVideo.readyState >= 2) {
-      // Letterbox/contain draw of captured screen/tab
-      const vw = displayVideo.videoWidth || width;
-      const vh = displayVideo.videoHeight || height;
-      const scale = Math.min(width / vw, height / vh);
+      const vw = displayVideo.videoWidth || tw;
+      const vh = displayVideo.videoHeight || th;
+      const scale = Math.min(tw / vw, th / vh);
       const dw = vw * scale;
       const dh = vh * scale;
-      const dx = (width - dw) / 2;
-      const dy = (height - dh) / 2;
-      ctx.drawImage(displayVideo, dx, dy, dw, dh);
-    } else if (state.blackout) {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, width, height);
-    } else if (state.currentCanvas) {
-      // Smoothly lerp 2.5D virtual camera transform
+      targetCtx.drawImage(displayVideo, (tw - dw) / 2, (th - dh) / 2, dw, dh);
+      return;
+    }
+    if (state.blackout) {
+      targetCtx.fillStyle = '#000000';
+      targetCtx.fillRect(0, 0, tw, th);
+      return;
+    }
+    if (state.currentCanvas) {
       const wp = state.cameraWaypoint;
       const targetScale = wp
         ? Math.max(1, Math.min(4.2, CANVAS_WIDTH / Math.max(160, wp.width)))
         : 1;
       const targetTx = wp
-        ? ((CANVAS_WIDTH / 2 - (wp.x + wp.width / 2)) / CANVAS_WIDTH) * width
+        ? ((CANVAS_WIDTH / 2 - (wp.x + wp.width / 2)) / CANVAS_WIDTH) * tw
         : 0;
       const targetTy = wp
-        ? ((CANVAS_HEIGHT / 2 - (wp.y + wp.height / 2)) / CANVAS_HEIGHT) * height
+        ? ((CANVAS_HEIGHT / 2 - (wp.y + wp.height / 2)) / CANVAS_HEIGHT) * th
         : 0;
       camScale += (targetScale - camScale) * 0.16;
       camTx += (targetTx - camTx) * 0.16;
       camTy += (targetTy - camTy) * 0.16;
 
-      ctx.save();
-      ctx.translate(width / 2, height / 2);
-      ctx.scale(camScale, camScale);
-      ctx.translate(camTx - width / 2, camTy - height / 2);
+      targetCtx.save();
+      targetCtx.translate(tw / 2, th / 2);
+      targetCtx.scale(camScale, camScale);
+      targetCtx.translate(camTx - tw / 2, camTy - th / 2);
 
       const elapsedTrans = performance.now() - state.transitionStartMs;
       const dur = Math.max(1, state.transitionDurationMs);
       const rawP = state.previousCanvas && elapsedTrans < dur ? elapsedTrans / dur : 1;
 
       drawTransitionFrame(
-        ctx,
+        targetCtx,
         state.previousCanvas,
         state.currentCanvas,
-        width,
-        height,
+        tw,
+        th,
         state.transition,
         rawP,
         state.direction
       );
-      ctx.restore();
+      targetCtx.restore();
 
-      // Stage overlays (draw strokes, spotlight, laser)
-      drawStageOverlaysToCanvas(ctx, width, height, state);
+      drawStageOverlaysToCanvas(targetCtx, tw, th, state);
     }
+  };
 
-    // Composite live AI-beautified & virtual-background Facecam PiP overlay
-    if (
-      state.facecamConfig.enabled &&
-      state.facecamVideo &&
-      state.facecamVideo.readyState >= 2
-    ) {
-      const rect = computeFacecamRect(width, height, state.facecamConfig);
-      const processed = aiCameraEngine.processFrame(
+  const renderCameraInto = (
+    state: LiveRecordingFrameState,
+    rect: FacecamRect,
+    drawFrameBorder: boolean
+  ) => {
+    if (!state.facecamVideo || state.facecamVideo.readyState < 2) return;
+    const processed = aiCameraEngine.processFrame(
+      state.facecamVideo,
+      state.facecamConfig,
+      Boolean(state.isRemoteFacecam)
+    );
+    if (processed) {
+      drawProcessedFacecamToContext(ctx, processed, rect, {
+        transparentCutout:
+          state.facecamConfig.virtualBg.mode === 'transparent' && drawFrameBorder,
+        drawFrameBorder,
+      });
+    } else {
+      drawBeautifiedCameraFrame(
+        ctx,
         state.facecamVideo,
+        rect,
         state.facecamConfig,
-        Boolean(state.isRemoteFacecam)
+        beautyBuffers
       );
-      if (processed) {
-        drawProcessedFacecamToContext(ctx, processed, rect, {
-          transparentCutout: state.facecamConfig.virtualBg.mode === 'transparent',
-          drawFrameBorder: state.facecamConfig.virtualBg.mode !== 'transparent',
-        });
+    }
+  };
+
+  const paintFrame = () => {
+    const state = options.getFrameState();
+    const hasCam = Boolean(
+      state.facecamConfig.enabled &&
+        state.facecamVideo &&
+        state.facecamVideo.readyState >= 2
+    );
+
+    ctx.save();
+    if (aspect === '9:16' && slideStageCanvas && slideStageCtx) {
+      const grad = ctx.createLinearGradient(0, 0, 0, height);
+      grad.addColorStop(0, '#0D121B');
+      grad.addColorStop(0.5, '#090C12');
+      grad.addColorStop(1, '#06070B');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+
+      renderSlideInto(slideStageCtx, slideStageCanvas.width, slideStageCanvas.height, state);
+      const rects = computeVerticalLayoutRects(width, height, verticalLayout, hasCam);
+
+      if (rects.isCameraUnderSlide && rects.cameraRect) {
+        renderCameraInto(state, rects.cameraRect, false);
+        drawRoundedCard(ctx, slideStageCanvas, rects.slideRect);
       } else {
-        drawBeautifiedCameraFrame(
-          ctx,
-          state.facecamVideo,
+        if (rects.cameraRect) {
+          renderCameraInto(
+            state,
+            rects.cameraRect,
+            verticalLayout === 'slide-focus' &&
+              state.facecamConfig.virtualBg.mode !== 'transparent'
+          );
+        }
+        if (rects.dividerY !== null) {
+          ctx.fillStyle = 'rgba(212, 168, 83, 0.72)';
+          ctx.fillRect(0, rects.dividerY - 2, width, 4);
+        }
+        drawRoundedCard(ctx, slideStageCanvas, rects.slideRect);
+      }
+    } else {
+      renderSlideInto(ctx, width, height, state);
+      if (hasCam) {
+        const rect = computeFacecamRect(width, height, state.facecamConfig);
+        renderCameraInto(
+          state,
           rect,
-          state.facecamConfig,
-          beautyBuffers
+          state.facecamConfig.virtualBg.mode !== 'transparent'
         );
       }
     }
-
     ctx.restore();
   };
 
@@ -835,7 +1068,8 @@ export async function startLiveStudioRecording(
         const finalBlob = isMp4 ? rawBlob : await injectWebmDuration(rawBlob, durationMs);
         const fileExt: 'webm' | 'mp4' = isMp4 ? 'mp4' : 'webm';
         const suffix = options.mode === 'screen' ? 'Pantalla' : 'EnVivo';
-        const fileName = `${sanitizeFileBase(options.projectName)}_${suffix}.${fileExt}`;
+        const aspectTag = aspect === '9:16' ? '_Vertical9x16' : '';
+        const fileName = `${sanitizeFileBase(options.projectName)}_${suffix}${aspectTag}.${fileExt}`;
 
         resolve({
           blob: finalBlob,
@@ -847,6 +1081,9 @@ export async function startLiveStudioRecording(
           hasMicAudio: hasMicAudio || hasRemoteMicAudio,
           hasSystemAudio,
           mode: options.mode,
+          aspect,
+          width,
+          height,
           fileName,
         });
       };
@@ -899,6 +1136,172 @@ export async function startLiveStudioRecording(
     audioSourceUsed,
     micWarning,
     mode: options.mode,
+    aspect,
+  };
+}
+
+/**
+ * Browser fallback video trimmer used when running outside the Android native container
+ * (Android uses lossless MediaExtractor + MediaMuxer via NativeVideoTrimmer.kt).
+ */
+export async function trimVideoBlobInBrowser(
+  blob: Blob,
+  startSec: number,
+  endSec: number,
+  mimeType: string
+): Promise<Blob> {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.src = url;
+  video.playsInline = true;
+  video.muted = false;
+  video.preload = 'auto';
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('No se pudo cargar el video para recortar.'));
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(2, video.videoWidth || 1280);
+    canvas.height = Math.max(2, video.videoHeight || 720);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('No se pudo inicializar el lienzo de recorte.');
+
+    const stream = canvas.captureStream(30);
+    let audioCtx: AudioContext | null = null;
+    try {
+      if (typeof AudioContext !== 'undefined') {
+        audioCtx = new AudioContext();
+        const src = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        src.connect(dest);
+        dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      }
+    } catch {
+      audioCtx = null;
+    }
+
+    const chosenMime =
+      pickSupportedMime(stream.getAudioTracks().length > 0, true) || mimeType || 'video/webm';
+    const recorder = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime } : undefined);
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const done = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        const finalType = recorder.mimeType || chosenMime || blob.type;
+        resolve(new Blob(chunks, { type: finalType }));
+      };
+    });
+
+    video.currentTime = Math.max(0, startSec);
+    await new Promise<void>((resolve) => {
+      const onSeek = () => {
+        video.removeEventListener('seeked', onSeek);
+        resolve();
+      };
+      video.addEventListener('seeked', onSeek);
+    });
+
+    const drawTimer = window.setInterval(() => {
+      if (video.readyState >= 2) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      }
+    }, 33);
+
+    recorder.start(200);
+    await video.play().catch(() => {});
+
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (video.currentTime >= endSec || video.ended) {
+          resolve();
+          return;
+        }
+        window.setTimeout(check, 60);
+      };
+      check();
+    });
+
+    window.clearInterval(drawTimer);
+    video.pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+    const outBlob = await done;
+    if (audioCtx && audioCtx.state !== 'closed') {
+      await audioCtx.close().catch(() => {});
+    }
+    stream.getTracks().forEach((t) => t.stop());
+    return outBlob.size > 0 ? outBlob : blob;
+  } finally {
+    video.src = '';
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function exportCompletedRecording(
+  recording: CompletedRecording,
+  options: {
+    destination: 'gallery' | 'share-only';
+    startSec?: number;
+    endSec?: number;
+    durationSec?: number;
+  }
+): Promise<{ message: string; trimmed: boolean }> {
+  const durationSec =
+    typeof options.durationSec === 'number' &&
+    Number.isFinite(options.durationSec) &&
+    options.durationSec > 0.5
+      ? options.durationSec
+      : Math.max(0.5, recording.durationMs / 1000);
+  const clamped = clampTrimRange(
+    options.startSec ?? 0,
+    options.endSec ?? durationSec,
+    durationSec
+  );
+
+  if (clamped.isTrimmed) {
+    const nativeRes = await trimAndExportVideoNative(
+      recording.blob,
+      recording.fileName,
+      clamped.startSec * 1000,
+      clamped.endSec * 1000,
+      options.destination,
+      options.destination === 'share-only'
+    );
+    if (nativeRes) {
+      if (!nativeRes.ok) {
+        throw new Error(nativeRes.message || 'No se pudo recortar el video.');
+      }
+      return { message: nativeRes.message, trimmed: true };
+    }
+
+    const trimmedBlob = await trimVideoBlobInBrowser(
+      recording.blob,
+      clamped.startSec,
+      clamped.endSec,
+      recording.mimeType
+    );
+    const trimmedName = buildTrimmedFileName(recording.fileName);
+    if (options.destination === 'share-only') {
+      await shareVideoCrossPlatform(trimmedBlob, trimmedName);
+      return { message: `Clip recortado listo para compartir (${trimmedName})`, trimmed: true };
+    }
+    await saveVideoToGalleryCrossPlatform(trimmedBlob, trimmedName);
+    return { message: `Clip recortado guardado (${trimmedName})`, trimmed: true };
+  }
+
+  if (options.destination === 'share-only') {
+    await shareVideoCrossPlatform(recording.blob, recording.fileName);
+    return { message: 'Menú de compartir abierto', trimmed: false };
+  }
+  await saveVideoToGalleryCrossPlatform(recording.blob, recording.fileName);
+  return {
+    message: `Guardado en Galería · Movies/LuminaSlide/${recording.fileName}`,
+    trimmed: false,
   };
 }
 

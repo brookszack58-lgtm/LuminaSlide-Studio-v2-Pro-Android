@@ -2,6 +2,7 @@ package com.luminaslide.studio.pro
 
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -168,33 +169,18 @@ class LuminaNativeBridge(
 
     @JavascriptInterface
     fun finishFileSave(transferId: String, shareSheet: Boolean): String {
+        val transfer = transfers[transferId] ?: return ""
+        val isVideo = cleanMimeType(transfer.mimeType).startsWith("video/")
+        return finishFileSaveWithMode(transferId, if (isVideo) "gallery" else "downloads", shareSheet)
+    }
+
+    @JavascriptInterface
+    fun finishFileSaveWithMode(transferId: String, destination: String, shareSheet: Boolean): String {
         val transfer = transfers.remove(transferId) ?: return ""
         return try {
             transfer.out.flush()
             transfer.out.close()
-
-            val savedUri = saveToDownloads(transfer.file, transfer.fileName, transfer.mimeType)
-            activity.runOnUiThread {
-                Toast.makeText(
-                    activity,
-                    "Guardado en Descargas/LuminaSlide/${transfer.fileName}",
-                    Toast.LENGTH_LONG
-                ).show()
-                if (shareSheet) {
-                    val shareUri = FileProvider.getUriForFile(
-                        activity,
-                        "${activity.packageName}.fileprovider",
-                        transfer.file
-                    )
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = transfer.mimeType
-                        putExtra(Intent.EXTRA_STREAM, shareUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    activity.startActivity(Intent.createChooser(intent, "Compartir archivo"))
-                }
-            }
-            savedUri?.toString() ?: transfer.file.absolutePath
+            commitSavedFile(transfer.file, transfer.fileName, transfer.mimeType, destination, shareSheet)
         } catch (t: Throwable) {
             try {
                 transfer.out.close()
@@ -211,11 +197,175 @@ class LuminaNativeBridge(
         }
     }
 
-    private fun saveToDownloads(source: File, fileName: String, mimeType: String): Uri? {
+    @JavascriptInterface
+    fun trimAndFinishTransferAsync(
+        reqId: String,
+        transferId: String,
+        startMs: Long,
+        endMs: Long,
+        destination: String,
+        shareSheet: Boolean,
+    ) {
+        val transfer = transfers.remove(transferId)
+        if (transfer == null) {
+            emitTrimEvent(reqId, false, "No se encontró el archivo temporal de video.", 0L)
+            return
+        }
+        lanExecutor.execute {
+            try {
+                transfer.out.flush()
+                transfer.out.close()
+
+                val trimmedName = withTrimSuffix(transfer.fileName)
+                val trimmedFile = File(transfer.file.parentFile, "trim_${System.currentTimeMillis()}_$trimmedName")
+                val okTrim = NativeVideoTrimmer.trim(
+                    inputFile = transfer.file,
+                    outputFile = trimmedFile,
+                    startMs = startMs,
+                    endMs = endMs,
+                    mimeType = transfer.mimeType
+                )
+
+                val finalFile = if (okTrim && trimmedFile.exists() && trimmedFile.length() > 0L) {
+                    trimmedFile
+                } else {
+                    transfer.file
+                }
+                val finalName = if (finalFile == trimmedFile) trimmedName else transfer.fileName
+
+                commitSavedFile(finalFile, finalName, transfer.mimeType, destination, shareSheet)
+                val msg = if (finalFile == trimmedFile) {
+                    if (destination == "share-only") {
+                        "Clip recortado listo para compartir"
+                    } else {
+                        "Clip recortado guardado en Galería · Movies/LuminaSlide/$finalName"
+                    }
+                } else {
+                    if (destination == "share-only") {
+                        "No se pudo recortar sin recodificar; compartiendo video original"
+                    } else {
+                        "No se pudo recortar sin recodificar; video original guardado"
+                    }
+                }
+                emitTrimEvent(reqId, true, msg, finalFile.length())
+            } catch (t: Throwable) {
+                try {
+                    transfer.out.close()
+                } catch (_: Throwable) {
+                }
+                emitTrimEvent(reqId, false, t.localizedMessage ?: "Error al recortar el video.", 0L)
+            }
+        }
+    }
+
+    private fun withTrimSuffix(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        return if (dot > 0) {
+            "${fileName.substring(0, dot)}_Recorte${fileName.substring(dot)}"
+        } else {
+            "${fileName}_Recorte"
+        }
+    }
+
+    private fun cleanMimeType(raw: String, fallback: String = "application/octet-stream"): String {
+        return raw.substringBefore(';').trim().ifBlank { fallback }
+    }
+
+    private fun commitSavedFile(
+        source: File,
+        fileName: String,
+        rawMimeType: String,
+        destination: String,
+        shareSheet: Boolean,
+    ): String {
+        val cleanMime = cleanMimeType(rawMimeType)
+        if (destination == "share-only") {
+            activity.runOnUiThread {
+                openShareChooser(source, cleanMime, "Compartir video")
+            }
+            return source.absolutePath
+        }
+
+        val savedToGallery = destination == "gallery" && cleanMime.startsWith("video/")
+        val galleryUri = if (savedToGallery) {
+            saveToGalleryVideo(source, fileName, cleanMime)
+        } else {
+            null
+        }
+        val savedUri = galleryUri ?: saveToDownloads(source, fileName, cleanMime)
+
+        val toastMsg = if (galleryUri != null) {
+            "Guardado en Galería · Movies/LuminaSlide/$fileName"
+        } else {
+            "Guardado en Descargas/LuminaSlide/$fileName"
+        }
+
+        activity.runOnUiThread {
+            Toast.makeText(activity, toastMsg, Toast.LENGTH_LONG).show()
+            if (shareSheet) {
+                openShareChooser(
+                    source,
+                    cleanMime,
+                    if (cleanMime.startsWith("video/")) "Compartir video" else "Compartir archivo"
+                )
+            }
+        }
+        return savedUri?.toString() ?: source.absolutePath
+    }
+
+    private fun openShareChooser(file: File, cleanMime: String, chooserTitle: String) {
+        val shareUri = FileProvider.getUriForFile(
+            activity,
+            "${activity.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = cleanMime
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(intent, chooserTitle))
+    }
+
+    private fun saveToGalleryVideo(source: File, fileName: String, rawMimeType: String): Uri? {
+        val cleanMime = cleanMimeType(rawMimeType, "video/mp4")
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Video.Media.MIME_TYPE, cleanMime)
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/LuminaSlide")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val resolver = activity.contentResolver
+                val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+                resolver.openOutputStream(uri)?.use { dst ->
+                    source.inputStream().use { src -> src.copyTo(dst) }
+                }
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                uri
+            } else {
+                @Suppress("DEPRECATION")
+                val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                val destDir = File(movies, "LuminaSlide").apply { mkdirs() }
+                val dest = File(destDir, fileName)
+                source.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(activity, arrayOf(dest.absolutePath), arrayOf(cleanMime), null)
+                Uri.fromFile(dest)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveToDownloads(source: File, fileName: String, rawMimeType: String): Uri? {
+        val cleanMime = cleanMimeType(rawMimeType)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.MIME_TYPE, cleanMime)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LuminaSlide")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
@@ -235,6 +385,15 @@ class LuminaNativeBridge(
             val dest = File(destDir, fileName)
             source.copyTo(dest, overwrite = true)
             return Uri.fromFile(dest)
+        }
+    }
+
+    private fun emitTrimEvent(reqId: String, ok: Boolean, message: String, bytes: Long) {
+        val qId = JSONObject.quote(reqId)
+        val qMsg = JSONObject.quote(message)
+        val js = "window.__luminaTrimCallback && window.__luminaTrimCallback($qId, $ok, $qMsg, $bytes);"
+        activity.runOnUiThread {
+            webView.evaluateJavascript(js, null)
         }
     }
 

@@ -17,7 +17,13 @@ import {
   generateQrSvg,
   parseRemoteCameraPairingPayload,
 } from './qrCode';
-import { pickSupportedMime } from '../services/videoRecorder';
+import {
+  buildTrimmedFileName,
+  clampTrimRange,
+  computeVerticalLayoutRects,
+  pickSupportedMime,
+  resolveRecordingDimensions,
+} from '../services/videoRecorder';
 
 test('computeFacecamRect places circle, card, and wide overlays inside 16:9 canvas bounds', () => {
   const rCircle = computeFacecamRect(1280, 720, {
@@ -317,4 +323,98 @@ test('v2.3.0 pickSupportedMime prefers MP4 H.264/AAC and falls back cleanly to W
   );
   assert.equal(noAudioMp4, 'video/mp4;codecs=avc1.42E01E');
 });
+
+test('v2.5.0 resolveRecordingDimensions returns 1280x720 for 16:9 and 720x1280 for 9:16', () => {
+  assert.deepEqual(resolveRecordingDimensions('16:9'), { width: 1280, height: 720 });
+  assert.deepEqual(resolveRecordingDimensions('9:16'), { width: 720, height: 1280 });
+});
+
+test('v2.5.0 computeVerticalLayoutRects keeps all 3 layouts inside 720x1280 with 16:9 slide ratio', () => {
+  const { width, height } = resolveRecordingDimensions('9:16');
+
+  // Without camera
+  const noCam = computeVerticalLayoutRects(width, height, 'split', false);
+  assert.equal(noCam.cameraRect, null);
+  assert.equal(noCam.isCameraUnderSlide, false);
+  assert.equal(noCam.dividerY, null);
+  assert.ok(noCam.slideRect.x >= 0 && noCam.slideRect.x + noCam.slideRect.w <= width);
+  assert.ok(noCam.slideRect.y >= 0 && noCam.slideRect.y + noCam.slideRect.h <= height);
+  assert.ok(Math.abs(noCam.slideRect.w / noCam.slideRect.h - 16 / 9) < 0.02);
+
+  // split
+  const split = computeVerticalLayoutRects(width, height, 'split', true);
+  assert.ok(split.cameraRect && split.dividerY !== null);
+  assert.equal(split.isCameraUnderSlide, false);
+  assert.equal(split.cameraRect.w, width);
+  assert.equal(split.cameraRect.h, split.dividerY);
+  assert.ok(split.slideRect.y > split.dividerY);
+  assert.ok(split.slideRect.y + split.slideRect.h <= height);
+  assert.ok(Math.abs(split.slideRect.w / split.slideRect.h - 16 / 9) < 0.02);
+
+  // camera-card
+  const card = computeVerticalLayoutRects(width, height, 'camera-card', true);
+  assert.ok(card.cameraRect);
+  assert.equal(card.isCameraUnderSlide, true);
+  assert.equal(card.dividerY, null);
+  assert.equal(card.cameraRect.w, width);
+  assert.equal(card.cameraRect.h, height);
+  assert.ok(card.slideRect.x >= 0 && card.slideRect.x + card.slideRect.w <= width);
+  assert.ok(card.slideRect.y + card.slideRect.h < height);
+  assert.ok(Math.abs(card.slideRect.w / card.slideRect.h - 16 / 9) < 0.02);
+
+  // slide-focus
+  const focus = computeVerticalLayoutRects(width, height, 'slide-focus', true);
+  assert.ok(focus.cameraRect);
+  assert.equal(focus.isCameraUnderSlide, false);
+  assert.equal(focus.dividerY, null);
+  assert.ok(focus.slideRect.y + focus.slideRect.h < focus.cameraRect.y);
+  assert.ok(focus.cameraRect.x >= 0 && focus.cameraRect.x + focus.cameraRect.w <= width);
+  assert.ok(focus.cameraRect.y + focus.cameraRect.h <= height);
+  assert.ok(Math.abs(focus.slideRect.w / focus.slideRect.h - 16 / 9) < 0.02);
+});
+
+test('v2.5.0 clampTrimRange clamps bounds, enforces min window, and detects trimmed state', () => {
+  assert.deepEqual(clampTrimRange(0, 10, 10), {
+    startSec: 0,
+    endSec: 10,
+    isTrimmed: false,
+  });
+  assert.deepEqual(clampTrimRange(0.05, 9.95, 10), {
+    startSec: 0.05,
+    endSec: 9.95,
+    isTrimmed: false,
+  });
+  assert.deepEqual(clampTrimRange(-3, 25, 12), {
+    startSec: 0,
+    endSec: 12,
+    isTrimmed: false,
+  });
+  assert.deepEqual(clampTrimRange(2, 8.5, 12), {
+    startSec: 2,
+    endSec: 8.5,
+    isTrimmed: true,
+  });
+  // Overlapping start/end preserves minimum 0.5s window
+  const minWin = clampTrimRange(9.9, 9.8, 10);
+  assert.equal(minWin.startSec, 9.5);
+  assert.equal(minWin.endSec, 10);
+  assert.equal(minWin.isTrimmed, true);
+
+  // Short clip <= minLenSec returns full range untrimmed
+  assert.deepEqual(clampTrimRange(0.1, 0.3, 0.4), {
+    startSec: 0,
+    endSec: 0.4,
+    isTrimmed: false,
+  });
+});
+
+test('v2.5.0 buildTrimmedFileName appends _Recorte before extension cleanly', () => {
+  assert.equal(
+    buildTrimmedFileName('LuminaSlide_Demo_Vertical9x16.mp4'),
+    'LuminaSlide_Demo_Vertical9x16_Recorte.mp4'
+  );
+  assert.equal(buildTrimmedFileName('clip.final.webm'), 'clip.final_Recorte.webm');
+  assert.equal(buildTrimmedFileName('sin_extension'), 'sin_extension_Recorte');
+});
+
 
