@@ -550,12 +550,18 @@ export function useStudioStore() {
               ? { ...l, stroke: accent }
               : { ...l, fill: accent, stroke: accent };
           }
-          if (l.type === 'text' && l.role === 'paragraph-num') {
+          if (l.type === 'text' && (l.role === 'paragraph-num' || l.role === 'impact-banner')) {
             return { ...l, bgColor: accent };
+          }
+          if (l.type === 'text' && l.role === 'lower-third') {
+            return { ...l, bgBorderColor: accent };
           }
           if (
             l.type === 'text' &&
-            (l.role === 'giant-anchor' || l.role === 'kpi-stat' || l.role === 'kicker')
+            (l.role === 'giant-anchor' ||
+              l.role === 'kpi-stat' ||
+              l.role === 'kicker' ||
+              l.role === 'signature')
           ) {
             return { ...l, color: accent };
           }

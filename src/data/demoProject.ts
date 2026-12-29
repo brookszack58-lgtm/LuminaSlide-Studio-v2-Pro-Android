@@ -388,6 +388,120 @@ export function createDefaultTextLayer(
       ...overrides,
     };
   }
+  if (role === 'lower-third') {
+    return {
+      ...base,
+      name: 'Cintillo Ponente',
+      text: 'Nombre del Ponente · Director Creativo',
+      fontFamily: 'Outfit',
+      fontSize: 30,
+      fontWeight: 600,
+      lineHeight: 1.2,
+      letterSpacing: 0.5,
+      color: '#F8FAFC',
+      x: 120,
+      y: 880,
+      width: 760,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#0B0F19',
+      bgOpacity: 0.86,
+      bgRadius: 14,
+      bgPadding: 22,
+      bgBorderColor: '#D4A853',
+      bgBorderWidth: 2,
+      ...overrides,
+    };
+  }
+  if (role === 'signature') {
+    return {
+      ...base,
+      name: 'Firma Editorial',
+      text: 'Firma Editorial',
+      fontFamily: 'Great Vibes',
+      fontSize: 76,
+      fontWeight: 400,
+      lineHeight: 1.15,
+      color: '#F3CF86',
+      width: 560,
+      shadowBlur: 18,
+      ...overrides,
+    };
+  }
+  if (role === 'chapter-tag') {
+    return {
+      ...base,
+      name: 'Etiqueta Capítulo',
+      text: 'CAPÍTULO 01 · VISIÓN 2026',
+      fontFamily: 'Italiana',
+      fontSize: 28,
+      fontWeight: 400,
+      uppercase: true,
+      letterSpacing: 6,
+      lineHeight: 1.15,
+      color: '#E2E8F0',
+      width: 680,
+      shadowBlur: 10,
+      ...overrides,
+    };
+  }
+  if (role === 'minimal-quote') {
+    return {
+      ...base,
+      name: 'Cita Pura Editorial',
+      text: '“Menos ruido visual, más fuerza en cada palabra.”',
+      fontFamily: 'Bodoni Moda',
+      fontSize: 52,
+      fontWeight: 500,
+      fontStyle: 'italic',
+      lineHeight: 1.28,
+      color: '#F8FAFC',
+      width: 1060,
+      bgEnabled: false,
+      shadowBlur: 20,
+      ...overrides,
+    };
+  }
+  if (role === 'bullet-list') {
+    return {
+      ...base,
+      name: 'Lista Editorial',
+      text: '• Primer punto clave de la exposición\n• Segundo argumento con datos claros\n• Conclusión directa para tu audiencia',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 34,
+      fontWeight: 500,
+      lineHeight: 1.45,
+      color: '#F1F5F9',
+      width: 880,
+      shadowBlur: 14,
+      ...overrides,
+    };
+  }
+  if (role === 'impact-banner') {
+    return {
+      ...base,
+      name: 'Banner de Impacto',
+      text: 'IDEA CLAVE',
+      fontFamily: 'Anton',
+      fontSize: 84,
+      fontWeight: 400,
+      uppercase: true,
+      letterSpacing: 3,
+      align: 'center',
+      lineHeight: 1.05,
+      color: '#090B0E',
+      width: 620,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#D4A853',
+      bgOpacity: 0.96,
+      bgRadius: 14,
+      bgPadding: 26,
+      bgBorderColor: '#FDE68A',
+      bgBorderWidth: 0,
+      ...overrides,
+    };
+  }
   return { ...base, ...overrides };
 }
 

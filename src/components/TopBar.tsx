@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
+  Bookmark,
   Brush,
   Check,
   ChevronDown,
@@ -18,18 +19,22 @@ import {
   History,
   ImagePlus,
   Layers,
+  List,
   Loader2,
   Magnet,
   Maximize2,
+  Megaphone,
   MessageSquare,
   Mic,
   Minus,
   MousePointer2,
   PanelLeft,
   PanelRight,
+  PenTool,
   Pipette,
   Play,
   Plus,
+  Quote,
   RectangleHorizontal,
   Redo2,
   ScanText,
@@ -47,6 +52,7 @@ import {
   Type,
   Undo2,
   Upload,
+  UserSquare2,
   Video,
 } from 'lucide-react';
 import type { StudioStore } from '../store/useStudioStore';
@@ -332,72 +338,36 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Importar documentación (.docx / .txt / .md / Pegar)</span>
                 </button>
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Tipografía editorial
+                  Tipografía editorial (14)
                 </div>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('title')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Type className="w-3.5 h-3.5 text-[#D4A853]" />
-                  <span>Título editorial</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('subtitle')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Type className="w-3.5 h-3.5 text-[#94A3B8]" />
-                  <span>Subtítulo / Bajada</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('giant-anchor')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
-                  <span>Palabra Ancla Gigante</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('quote')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Type className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  <span>Cita / Versículo (Glass)</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('paragraph-num')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-[#10B981]" />
-                  <span>Número de Párrafo (1., 2., 3.)</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('kicker')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Tag className="w-3.5 h-3.5 text-[#D4A853]" />
-                  <span>Etiqueta / Kicker (Pill)</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('kpi-stat')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <TrendingUp className="w-3.5 h-3.5 text-[#10B981]" />
-                  <span>Dato KPI Gigante (94%)</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddText('callout')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <StickyNote className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  <span>Nota Destacada (Callout)</span>
-                </button>
+                <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+                  {[
+                    { id: 'title' as TextRole, label: 'Título editorial', icon: <Type className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'subtitle' as TextRole, label: 'Subtítulo', icon: <Type className="w-3.5 h-3.5 text-[#94A3B8]" /> },
+                    { id: 'giant-anchor' as TextRole, label: 'Palabra Ancla', icon: <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'quote' as TextRole, label: 'Cita Glass', icon: <Quote className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'minimal-quote' as TextRole, label: 'Cita pura', icon: <Quote className="w-3.5 h-3.5 text-[#E2E8F0]" /> },
+                    { id: 'paragraph-num' as TextRole, label: 'Nº Párrafo', icon: <FolderOpen className="w-3.5 h-3.5 text-[#10B981]" /> },
+                    { id: 'kicker' as TextRole, label: 'Etiqueta / Pill', icon: <Tag className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'kpi-stat' as TextRole, label: 'Dato KPI (94%)', icon: <TrendingUp className="w-3.5 h-3.5 text-[#10B981]" /> },
+                    { id: 'callout' as TextRole, label: 'Nota destacada', icon: <StickyNote className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'lower-third' as TextRole, label: 'Cintillo ponente', icon: <UserSquare2 className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'signature' as TextRole, label: 'Firma editorial', icon: <PenTool className="w-3.5 h-3.5 text-[#F3CF86]" /> },
+                    { id: 'chapter-tag' as TextRole, label: 'Capítulo', icon: <Bookmark className="w-3.5 h-3.5 text-[#CBD5E1]" /> },
+                    { id: 'bullet-list' as TextRole, label: 'Lista editorial', icon: <List className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'impact-banner' as TextRole, label: 'Banner impacto', icon: <Megaphone className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      disabled={!hasSlides}
+                      onClick={() => handleAddText(item.id)}
+                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-left text-[11px] text-[#E2E8F0] hover:bg-white/[0.08] border border-white/[0.04] disabled:opacity-35 disabled:pointer-events-none truncate"
+                    >
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
                 <div className="my-1.5 h-px bg-white/[0.07]" />
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
                   Gráficos y recursos (15)

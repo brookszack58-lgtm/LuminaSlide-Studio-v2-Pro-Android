@@ -109,6 +109,12 @@ export type TextRole =
   | 'kicker'
   | 'kpi-stat'
   | 'callout'
+  | 'lower-third'
+  | 'signature'
+  | 'chapter-tag'
+  | 'minimal-quote'
+  | 'bullet-list'
+  | 'impact-banner'
   | 'body';
 
 export interface SmartPatchRectOp {
@@ -374,23 +380,43 @@ export interface StylePreset {
   scrim?: Partial<ScrimConfig>;
 }
 
-export const FONT_OPTIONS = [
-  { label: 'Inter', value: 'Inter', category: 'Sans moderna' },
-  { label: 'Playfair Display', value: 'Playfair Display', category: 'Editorial serif' },
-  { label: 'Cinzel', value: 'Cinzel', category: 'Monumental' },
-  { label: 'Montserrat', value: 'Montserrat', category: 'Geométrica' },
-  { label: 'Cormorant Garamond', value: 'Cormorant Garamond', category: 'Clásica fina' },
-  { label: 'Space Grotesk', value: 'Space Grotesk', category: 'Contemporánea' },
-  { label: 'Roboto', value: 'Roboto', category: 'Neutra clara' },
-  { label: 'JetBrains Mono', value: 'JetBrains Mono', category: 'Monoespaciada' },
-  { label: 'Bebas Neue', value: 'Bebas Neue', category: 'Titular póster' },
-  { label: 'Oswald', value: 'Oswald', category: 'Condensada impacto' },
-  { label: 'Abril Fatface', value: 'Abril Fatface', category: 'Display revista' },
-  { label: 'DM Serif Display', value: 'DM Serif Display', category: 'Editorial lujo' },
-  { label: 'Lora', value: 'Lora', category: 'Narrativa serif' },
-  { label: 'Poppins', value: 'Poppins', category: 'Geométrica amable' },
-  { label: 'Plus Jakarta Sans', value: 'Plus Jakarta Sans', category: 'Moderna presentación' },
-  { label: 'Caveat', value: 'Caveat', category: 'Manuscrita acento' },
+export type FontGroup = 'serif' | 'display' | 'sans' | 'script';
+
+export const FONT_OPTIONS: Array<{
+  label: string;
+  value: string;
+  category: string;
+  group: FontGroup;
+}> = [
+  { label: 'Inter', value: 'Inter', category: 'Sans moderna', group: 'sans' },
+  { label: 'Playfair Display', value: 'Playfair Display', category: 'Editorial serif', group: 'serif' },
+  { label: 'Cinzel', value: 'Cinzel', category: 'Monumental', group: 'display' },
+  { label: 'Montserrat', value: 'Montserrat', category: 'Geométrica', group: 'sans' },
+  { label: 'Cormorant Garamond', value: 'Cormorant Garamond', category: 'Clásica fina', group: 'serif' },
+  { label: 'Space Grotesk', value: 'Space Grotesk', category: 'Contemporánea', group: 'sans' },
+  { label: 'Roboto', value: 'Roboto', category: 'Neutra clara', group: 'sans' },
+  { label: 'JetBrains Mono', value: 'JetBrains Mono', category: 'Monoespaciada', group: 'sans' },
+  { label: 'Bebas Neue', value: 'Bebas Neue', category: 'Titular póster', group: 'display' },
+  { label: 'Oswald', value: 'Oswald', category: 'Condensada impacto', group: 'display' },
+  { label: 'Abril Fatface', value: 'Abril Fatface', category: 'Display revista', group: 'display' },
+  { label: 'DM Serif Display', value: 'DM Serif Display', category: 'Editorial lujo', group: 'serif' },
+  { label: 'Lora', value: 'Lora', category: 'Narrativa serif', group: 'serif' },
+  { label: 'Poppins', value: 'Poppins', category: 'Geométrica amable', group: 'sans' },
+  { label: 'Plus Jakarta Sans', value: 'Plus Jakarta Sans', category: 'Moderna presentación', group: 'sans' },
+  { label: 'Caveat', value: 'Caveat', category: 'Manuscrita acento', group: 'script' },
+  { label: 'Bodoni Moda', value: 'Bodoni Moda', category: 'Alta costura serif', group: 'serif' },
+  { label: 'Fraunces', value: 'Fraunces', category: 'Editorial expresiva', group: 'serif' },
+  { label: 'Merriweather', value: 'Merriweather', category: 'Lectura profunda', group: 'serif' },
+  { label: 'Libre Baskerville', value: 'Libre Baskerville', category: 'Libro clásico', group: 'serif' },
+  { label: 'Prata', value: 'Prata', category: 'Serif elegante', group: 'serif' },
+  { label: 'Italiana', value: 'Italiana', category: 'Lujo minimal', group: 'display' },
+  { label: 'Yeseva One', value: 'Yeseva One', category: 'Titular revista', group: 'display' },
+  { label: 'Syne', value: 'Syne', category: 'Vanguardia creativa', group: 'display' },
+  { label: 'Anton', value: 'Anton', category: 'Impacto titular', group: 'display' },
+  { label: 'Outfit', value: 'Outfit', category: 'Sans geométrica', group: 'sans' },
+  { label: 'Raleway', value: 'Raleway', category: 'Fina arquitectónica', group: 'sans' },
+  { label: 'Great Vibes', value: 'Great Vibes', category: 'Caligrafía firma', group: 'script' },
+  { label: 'Dancing Script', value: 'Dancing Script', category: 'Manuscrita elegante', group: 'script' },
 ];
 
 export const DEFAULT_ADJUSTMENTS: ImageAdjustments = {

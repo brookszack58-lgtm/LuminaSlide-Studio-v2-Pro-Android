@@ -9,9 +9,13 @@ import {
 } from './shapeGeometry';
 import { createDefaultTextLayer } from '../data/demoProject';
 
-test('FONT_OPTIONS includes 16 bundled editorial fonts including the 8 new v2.4.0 families', () => {
-  assert.equal(FONT_OPTIONS.length, 16);
+test('FONT_OPTIONS includes 29 bundled editorial fonts with valid category groups', () => {
+  assert.equal(FONT_OPTIONS.length, 29);
+  const validGroups = new Set(['serif', 'display', 'sans', 'script']);
   const values = new Set(FONT_OPTIONS.map((f) => f.value));
+  for (const f of FONT_OPTIONS) {
+    assert.ok(validGroups.has(f.group), `invalid group for ${f.value}: ${f.group}`);
+  }
   for (const name of [
     'Bebas Neue',
     'Oswald',
@@ -21,6 +25,19 @@ test('FONT_OPTIONS includes 16 bundled editorial fonts including the 8 new v2.4.
     'Poppins',
     'Plus Jakarta Sans',
     'Caveat',
+    'Bodoni Moda',
+    'Fraunces',
+    'Merriweather',
+    'Libre Baskerville',
+    'Prata',
+    'Italiana',
+    'Yeseva One',
+    'Syne',
+    'Anton',
+    'Outfit',
+    'Raleway',
+    'Great Vibes',
+    'Dancing Script',
   ]) {
     assert.ok(values.has(name), `missing font option: ${name}`);
   }
@@ -66,7 +83,7 @@ test('getShapePolygonPoints returns valid coordinates strictly inside [0..w, 0..
   }
 });
 
-test('createDefaultTextLayer supports all 9 editorial text roles including kicker, kpi-stat, and callout', () => {
+test('createDefaultTextLayer supports all 15 editorial text roles including v2.4.1 templates', () => {
   const roles: TextRole[] = [
     'title',
     'subtitle',
@@ -76,6 +93,12 @@ test('createDefaultTextLayer supports all 9 editorial text roles including kicke
     'kicker',
     'kpi-stat',
     'callout',
+    'lower-third',
+    'signature',
+    'chapter-tag',
+    'minimal-quote',
+    'bullet-list',
+    'impact-banner',
     'body',
   ];
   for (const role of roles) {
@@ -87,4 +110,8 @@ test('createDefaultTextLayer supports all 9 editorial text roles including kicke
   assert.equal(createDefaultTextLayer('kpi-stat').fontFamily, 'Bebas Neue');
   assert.equal(createDefaultTextLayer('kicker').bgEnabled, true);
   assert.equal(createDefaultTextLayer('callout').bgEnabled, true);
+  assert.equal(createDefaultTextLayer('signature').fontFamily, 'Great Vibes');
+  assert.equal(createDefaultTextLayer('minimal-quote').fontFamily, 'Bodoni Moda');
+  assert.equal(createDefaultTextLayer('impact-banner').fontFamily, 'Anton');
+  assert.equal(createDefaultTextLayer('chapter-tag').fontFamily, 'Italiana');
 });

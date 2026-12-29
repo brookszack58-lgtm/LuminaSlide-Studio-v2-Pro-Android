@@ -45,6 +45,7 @@ import {
   TRANSITION_OPTIONS,
   createId,
   type BlendMode,
+  type FontGroup,
   type ScrimDirection,
   type ShapeLayer,
   type SlideLayer,
@@ -102,6 +103,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 }) => {
   const [aiBusy, setAiBusy] = useState(false);
   const [transitionPreviewTick, setTransitionPreviewTick] = useState(0);
+  const [fontGroupFilter, setFontGroupFilter] = useState<'all' | FontGroup>('all');
   const bgUploadRef = useRef<HTMLInputElement>(null);
 
   const slide = store.activeSlide;
@@ -358,11 +360,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       { id: 'subtitle', label: 'Subtítulo' },
       { id: 'giant-anchor', label: 'Ancla' },
       { id: 'quote', label: 'Cita' },
+      { id: 'minimal-quote', label: 'Cita pura' },
       { id: 'paragraph-num', label: 'Nº' },
       { id: 'kicker', label: 'Etiqueta' },
       { id: 'kpi-stat', label: 'KPI' },
       { id: 'callout', label: 'Nota' },
+      { id: 'lower-third', label: 'Cintillo' },
+      { id: 'signature', label: 'Firma' },
+      { id: 'chapter-tag', label: 'Capítulo' },
+      { id: 'bullet-list', label: 'Lista' },
+      { id: 'impact-banner', label: 'Banner' },
     ];
+
+    const filteredFonts =
+      fontGroupFilter === 'all'
+        ? FONT_OPTIONS
+        : FONT_OPTIONS.filter((f) => f.group === fontGroupFilter);
 
     return (
       <aside className="h-full w-[296px] lg:w-[280px] xl:w-[308px] shrink-0 bg-[#11141A] border-l border-white/[0.08] flex flex-col min-h-0">
@@ -379,7 +392,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <button
                   key={rb.id}
                   onClick={() => upd({ role: rb.id })}
-                  className={`h-7 rounded text-[10px] font-medium border transition ${
+                  className={`h-7 rounded text-[10px] font-medium border transition truncate px-1 ${
                     t.role === rb.id
                       ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#E3BA68]'
                       : 'bg-[#181C24] border-white/[0.06] text-[#94A3B8] hover:text-white'
@@ -404,8 +417,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
 
           <div className="space-y-2.5 pt-2 border-t border-white/[0.07]">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Fuente y jerarquía
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                Fuente y jerarquía
+              </span>
+              <span className="text-[9.5px] font-mono text-[#D4A853] bg-[#D4A853]/12 border border-[#D4A853]/30 px-1.5 py-0.5 rounded-full">
+                {FONT_OPTIONS.length} offline
+              </span>
             </div>
             <select
               value={t.fontFamily}
@@ -419,6 +437,60 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </option>
               ))}
             </select>
+
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-5 gap-1 bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+                {(
+                  [
+                    { id: 'all', label: 'Todas' },
+                    { id: 'serif', label: 'Serif' },
+                    { id: 'display', label: 'Display' },
+                    { id: 'sans', label: 'Sans' },
+                    { id: 'script', label: 'Firma' },
+                  ] as Array<{ id: 'all' | FontGroup; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFontGroupFilter(tab.id)}
+                    className={`h-6 rounded text-[9.5px] font-semibold transition ${
+                      fontGroupFilter === tab.id
+                        ? 'bg-[#D4A853]/22 text-[#F3CF86]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="max-h-40 overflow-y-auto grid grid-cols-2 gap-1 pr-0.5">
+                {filteredFonts.map((f) => {
+                  const selected = t.fontFamily === f.value;
+                  return (
+                    <button
+                      key={f.value}
+                      type="button"
+                      onClick={() => upd({ fontFamily: f.value })}
+                      className={`px-2 py-1.5 rounded-lg border text-left transition ${
+                        selected
+                          ? 'bg-[#D4A853]/18 border-[#D4A853]/70 text-white'
+                          : 'bg-[#181C24] border-white/[0.06] text-[#CBD5E1] hover:border-white/20'
+                      }`}
+                    >
+                      <div
+                        className="text-[12.5px] leading-tight truncate"
+                        style={{ fontFamily: f.value }}
+                      >
+                        {f.label}
+                      </div>
+                      <div className="text-[8.5px] text-[#94A3B8] truncate mt-0.5">
+                        {f.category}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <SliderRow
