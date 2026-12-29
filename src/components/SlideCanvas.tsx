@@ -20,12 +20,14 @@ import {
   type ImageOverlayLayer,
   type ShapeLayer,
   type TextLayer,
+  type VideoOverlayLayer,
 } from '../types/studio';
 import {
   loadImageCached,
   renderBackgroundPlateCanvas,
   renderBaseAndRetouchCanvas,
 } from '../services/imagePipeline';
+import { drawAnimatedBackdrop } from '../services/animatedBackdrops';
 import { extractScenePalette } from '../services/colorPalette';
 import { getShapePolygonPoints, isPolygonShape } from '../utils/shapeGeometry';
 
@@ -68,6 +70,80 @@ const OverlayImageNode: React.FC<{
       shadowBlur={24}
       shadowOffsetY={10}
     />
+  );
+};
+
+const OverlayVideoNode: React.FC<{
+  layer: VideoOverlayLayer;
+  commonProps: Record<string, unknown>;
+}> = ({ layer, commonProps }) => {
+  const [posterEl, setPosterEl] = useState<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!layer.posterSrc) return;
+    let alive = true;
+    loadImageCached(layer.posterSrc)
+      .then((el) => {
+        if (alive) setPosterEl(el);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [layer.posterSrc]);
+
+  const badgeLabel =
+    layer.durationSec > 0
+      ? `B-ROLL · ${Math.floor(layer.durationSec / 60)}:${String(Math.floor(layer.durationSec % 60)).padStart(2, '0')}`
+      : 'B-ROLL · VIDEO';
+
+  return (
+    <Group
+      {...commonProps}
+      width={layer.width}
+      height={layer.height}
+      globalCompositeOperation={(layer.blendMode || 'source-over') as GlobalCompositeOperation}
+    >
+      <Rect
+        width={layer.width}
+        height={layer.height}
+        cornerRadius={layer.cornerRadius || 0}
+        fill="#0B111C"
+        stroke="rgba(56, 189, 248, 0.65)"
+        strokeWidth={2}
+        shadowEnabled={layer.shadowEnabled}
+        shadowColor="rgba(0,0,0,0.55)"
+        shadowBlur={24}
+        shadowOffsetY={10}
+      />
+      {posterEl && (
+        <KonvaImage
+          image={posterEl}
+          width={layer.width}
+          height={layer.height}
+          cornerRadius={layer.cornerRadius || 0}
+        />
+      )}
+      <Rect
+        x={12}
+        y={12}
+        width={Math.min(layer.width - 24, 178)}
+        height={32}
+        cornerRadius={8}
+        fill="rgba(9, 11, 14, 0.78)"
+        stroke="rgba(56, 189, 248, 0.55)"
+        strokeWidth={1.5}
+        listening={false}
+      />
+      <KonvaText
+        x={22}
+        y={20}
+        text={badgeLabel}
+        fontSize={16}
+        fontStyle="bold"
+        fill="#38BDF8"
+        listening={false}
+      />
+    </Group>
   );
 };
 
@@ -141,13 +217,49 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const displayH = CANVAS_HEIGHT * scale;
 
   const stageAKey = slide
-    ? `${slide.id}|${slide.backgroundColor}|${slide.baseImageSrc?.length || 0}|${slide.adjustments.fitMode}|${slide.adjustments.zoom}|${slide.adjustments.panX}|${slide.adjustments.panY}|${JSON.stringify(
+    ? `${slide.id}|${slide.backgroundColor}|${slide.baseImageSrc?.length || 0}|${JSON.stringify(
+        slide.animatedBackdrop || null
+      )}|${slide.adjustments.fitMode}|${slide.adjustments.zoom}|${slide.adjustments.panX}|${slide.adjustments.panY}|${JSON.stringify(
         slide.retouchOps
       )}`
     : '';
   const stageBKey = slide
     ? `${stageAKey}|${JSON.stringify(slide.adjustments)}|${JSON.stringify(slide.scrim)}`
     : '';
+
+  const [backdropCanvas, setBackdropCanvas] = useState<HTMLCanvasElement | null>(null);
+  const backdropCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasLiveBackdrop = Boolean(
+    slide?.animatedBackdrop &&
+      slide.animatedBackdrop.id !== 'none' &&
+      slide.animatedBackdrop.intensity > 0
+  );
+
+  useEffect(() => {
+    if (!slide || !hasLiveBackdrop || !slide.animatedBackdrop) {
+      setBackdropCanvas(null);
+      return;
+    }
+    if (!backdropCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 960;
+      c.height = 540;
+      backdropCanvasRef.current = c;
+    }
+    const canvas = backdropCanvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    setBackdropCanvas(canvas);
+    const startMs = performance.now();
+    const cfg = slide.animatedBackdrop;
+    const draw = () => {
+      drawAnimatedBackdrop(ctx, canvas.width, canvas.height, cfg, (performance.now() - startMs) / 1000, true);
+      stageRef.current?.batchDraw();
+    };
+    draw();
+    const id = window.setInterval(draw, 42);
+    return () => window.clearInterval(id);
+  }, [slide?.id, hasLiveBackdrop, slide?.animatedBackdrop?.id, slide?.animatedBackdrop?.speed, slide?.animatedBackdrop?.intensity]);
 
   useEffect(() => {
     if (!slide) return;
@@ -606,7 +718,18 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                 height={CANVAS_HEIGHT}
                 fill={slide.backgroundColor}
               />
-              {plateCanvas && (
+              {hasLiveBackdrop && backdropCanvas && (
+                <KonvaImage
+                  name="bg-plate"
+                  image={backdropCanvas}
+                  x={0}
+                  y={0}
+                  width={CANVAS_WIDTH}
+                  height={CANVAS_HEIGHT}
+                  listening={false}
+                />
+              )}
+              {plateCanvas && (!hasLiveBackdrop || Boolean(slide.baseImageSrc)) && (
                 <KonvaImage
                   name="bg-plate"
                   image={plateCanvas}
@@ -614,6 +737,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   y={0}
                   width={CANVAS_WIDTH}
                   height={CANVAS_HEIGHT}
+                  opacity={hasLiveBackdrop && slide.baseImageSrc ? 0.72 : 1}
                 />
               )}
 
@@ -788,6 +912,32 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                             y: Math.round(node.y()),
                             width: Math.max(20, Math.round(layer.width * sx)),
                             height: Math.max(20, Math.round(layer.height * sy)),
+                            rotation: Math.round(node.rotation()),
+                          });
+                        },
+                      }}
+                    />
+                  );
+                }
+
+                if (layer.type === 'video') {
+                  return (
+                    <OverlayVideoNode
+                      key={layer.id}
+                      layer={layer}
+                      commonProps={{
+                        ...commonProps,
+                        onTransformEnd: (e: Konva.KonvaEventObject<Event>) => {
+                          const node = e.target;
+                          const sx = node.scaleX();
+                          const sy = node.scaleY();
+                          node.scaleX(1);
+                          node.scaleY(1);
+                          store.updateLayer(layer.id, {
+                            x: Math.round(node.x()),
+                            y: Math.round(node.y()),
+                            width: Math.max(80, Math.round(layer.width * sx)),
+                            height: Math.max(48, Math.round(layer.height * sy)),
                             rotation: Math.round(node.rotation()),
                           });
                         },

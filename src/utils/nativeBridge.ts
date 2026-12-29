@@ -6,6 +6,7 @@ import type {
   ExternalDisplayStatus,
 } from '../services/audienceHub';
 import type { HandsFreeAction } from '../services/handsFreeControl';
+import type { RtmpLiveStatus } from '../services/rtmpLiveService';
 
 export interface NativeCameraEvent {
   active: boolean;
@@ -81,6 +82,13 @@ export interface LuminaNativeBridgeApi {
     destination: string,
     shareSheet: boolean
   ): void;
+  jumpCutAndFinishTransferAsync?(
+    reqId: string,
+    transferId: string,
+    segmentsJson: string,
+    destination: string,
+    shareSheet: boolean
+  ): void;
   startWifiSignalingHost(): string;
   stopWifiSignalingHost(): void;
   setWifiSignalingOffer(sdp: string): void;
@@ -113,6 +121,20 @@ export interface LuminaNativeBridgeApi {
   updateAudienceQuestion?(id: string, action: string): void;
   setHandsFreeKeysEnabled?(enabled: boolean): void;
   setBatterySaverMode?(enabled: boolean): void;
+  startRtmpStream?(
+    url: string,
+    streamKey: string,
+    width: number,
+    height: number,
+    fps: number,
+    bitrateKbps: number,
+    audioBitrateKbps: number,
+    platform: string
+  ): string;
+  stopRtmpStream?(): void;
+  pushRtmpVideoFrame?(base64Jpeg: string): void;
+  pushRtmpAudioPcm?(base64Pcm16: string): void;
+  getRtmpStreamStatus?(): string;
 }
 
 declare global {
@@ -132,6 +154,7 @@ declare global {
       bytes: number
     ) => void;
     __luminaRemoteKey?: (action: string) => void;
+    __luminaRtmpEvent?: (status: RtmpLiveStatus) => void;
   }
 }
 
@@ -655,6 +678,53 @@ export async function trimAndExportVideoNative(
   });
 }
 
+export async function jumpCutAndExportVideoNative(
+  blob: Blob,
+  filename: string,
+  segments: Array<{ startSec: number; endSec: number }>,
+  destination: SaveDestination,
+  shareSheet: boolean
+): Promise<{ ok: boolean; message: string; bytes: number } | null> {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.jumpCutAndFinishTransferAsync !== 'function') return null;
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (!transferId) return null;
+
+  const payload = JSON.stringify(
+    segments.map((s) => ({
+      startMs: Math.max(0, Math.round(s.startSec * 1000)),
+      endMs: Math.max(200, Math.round(s.endSec * 1000)),
+    }))
+  );
+
+  ensureTrimCallbackInstalled();
+  return new Promise((resolve) => {
+    const reqId = `jc_${Date.now()}_${++trimReqCounter}`;
+    const timer = window.setTimeout(() => {
+      if (pendingTrimRequests.delete(reqId)) {
+        resolve({ ok: false, message: 'Tiempo de espera agotado al aplicar Jump-Cut.', bytes: 0 });
+      }
+    }, 90000);
+    pendingTrimRequests.set(reqId, (res) => {
+      window.clearTimeout(timer);
+      resolve(res);
+    });
+    try {
+      bridge.jumpCutAndFinishTransferAsync!(
+        reqId,
+        transferId,
+        payload,
+        destination,
+        shareSheet
+      );
+    } catch {
+      window.clearTimeout(timer);
+      pendingTrimRequests.delete(reqId);
+      resolve({ ok: false, message: 'Error al invocar Jump-Cut nativo en Android.', bytes: 0 });
+    }
+  });
+}
+
 // ---------- External HDMI Stage, Audience QR Hub, Hands-Free & Battery Saver ----------
 
 export function getExternalDisplayStatus(): ExternalDisplayStatus {
@@ -816,4 +886,85 @@ export function subscribeNativeRemoteKey(cb: (action: HandsFreeAction) => void):
     }
   };
 }
+
+// ---------- Direct RTMP / RTMPS Live Streaming ----------
+
+export function startNativeRtmpStream(params: {
+  url: string;
+  streamKey: string;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  audioBitrateKbps?: number;
+  platform: string;
+}): RtmpLiveStatus | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.startRtmpStream !== 'function') return null;
+  try {
+    const raw = bridge.startRtmpStream(
+      params.url,
+      params.streamKey,
+      params.width,
+      params.height,
+      params.fps,
+      params.bitrateKbps,
+      params.audioBitrateKbps ?? 128,
+      params.platform
+    );
+    return JSON.parse(raw) as RtmpLiveStatus;
+  } catch {
+    return null;
+  }
+}
+
+export function stopNativeRtmpStream(): void {
+  try {
+    getBridge()?.stopRtmpStream?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function pushNativeRtmpVideoFrame(base64Jpeg: string): void {
+  try {
+    getBridge()?.pushRtmpVideoFrame?.(base64Jpeg);
+  } catch {
+    // ignore
+  }
+}
+
+export function pushNativeRtmpAudioPcm(base64Pcm16: string): void {
+  try {
+    getBridge()?.pushRtmpAudioPcm?.(base64Pcm16);
+  } catch {
+    // ignore
+  }
+}
+
+export function getNativeRtmpStreamStatus(): RtmpLiveStatus | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.getRtmpStreamStatus !== 'function') return null;
+  try {
+    const raw = bridge.getRtmpStreamStatus();
+    if (!raw) return null;
+    return JSON.parse(raw) as RtmpLiveStatus;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeNativeRtmpEvent(cb: (status: RtmpLiveStatus) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: RtmpLiveStatus) => {
+    if (ev && typeof ev === 'object') cb(ev);
+  };
+  window.__luminaRtmpEvent = handler;
+  return () => {
+    if (window.__luminaRtmpEvent === handler) {
+      window.__luminaRtmpEvent = undefined;
+    }
+  };
+}
+
 

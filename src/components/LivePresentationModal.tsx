@@ -46,6 +46,7 @@ import {
   type ProjectData,
   type Slide,
   type TransitionType,
+  type VideoOverlayLayer,
 } from '../types/studio';
 import { getTransitionConfig } from '../utils/transitions';
 import { renderFullSlideToCanvas } from '../services/exporters';
@@ -75,7 +76,10 @@ import {
   getNativeAudienceHubSnapshot,
   getNativeCameraCapabilities,
   hideNativeCameraRect,
+  isAndroidNativeApp,
   isNativeCameraAvailable,
+  pushNativeRtmpAudioPcm,
+  pushNativeRtmpVideoFrame,
   pushNativeStageFrame,
   saveBlobCrossPlatform,
   setNativeAudienceHandoutHtml,
@@ -89,10 +93,13 @@ import {
   startAudienceStageHub,
   startExternalDisplay,
   startNativeCamera,
+  startNativeRtmpStream,
   stopAudienceStageHub,
   stopExternalDisplay,
   stopNativeCamera,
+  stopNativeRtmpStream,
   subscribeNativeRemoteKey,
+  subscribeNativeRtmpEvent,
   switchNativeCameraLens,
   syncNativeBeautyConfig,
   syncNativeCameraRect,
@@ -115,6 +122,7 @@ import {
   LiveAudioPopover,
   LiveAudiencePopover,
   LiveHandsFreePopover,
+  LiveRtmpPopover,
 } from './LiveStudioPopovers';
 import {
   liveAudioStudio,
@@ -135,6 +143,34 @@ import {
   computeSlidePaceStatus,
   type HandsFreeAction,
 } from '../services/handsFreeControl';
+import {
+  JUMP_CUT_PRESETS,
+  analyzeVideoBlobForJumpCut,
+  createJumpCutConfig,
+  findNextJumpCutSeekTime,
+  recomputeJumpCutAfterToggles,
+  type JumpCutAnalysis,
+  type JumpCutConfig,
+  type JumpCutPresetId,
+} from '../services/jumpCutEngine';
+import {
+  voiceTeleprompter,
+  type VoiceTeleprompterSnapshot,
+} from '../services/voiceTeleprompter';
+import { resolveVideoAssetUrl } from '../services/videoAssetStore';
+import { renderBackgroundPlateCanvas } from '../services/imagePipeline';
+import {
+  IDLE_RTMP_STATUS,
+  RTMP_PLATFORMS,
+  RTMP_QUALITY_PRESETS,
+  float32ToInt16PcmBase64,
+  loadRtmpSettings,
+  resolveRtmpDimensions,
+  saveRtmpSettings,
+  validateRtmpSettings,
+  type RtmpLiveStatus,
+  type RtmpStreamSettings,
+} from '../services/rtmpLiveService';
 
 const CHANNEL_NAME = 'luminaslide-live-sync';
 
@@ -411,6 +447,7 @@ const LiveSlideFrame: React.FC<{
   maxBuildStep?: number;
   cameraTransform?: string;
   className?: string;
+  batterySaverMode?: boolean;
   onRendered?: (dataUrl: string, canvas: HTMLCanvasElement) => void;
 }> = ({
   slide,
@@ -419,6 +456,7 @@ const LiveSlideFrame: React.FC<{
   maxBuildStep,
   cameraTransform = 'scale(1) translate3d(0%, 0%, 0)',
   className = '',
+  batterySaverMode = false,
   onRendered,
 }) => {
   const [imgSrc, setImgSrc] = useState<string>('');
@@ -428,6 +466,24 @@ const LiveSlideFrame: React.FC<{
   const currentImgRef = useRef<string>('');
   const lastSlideIdRef = useRef<string>('');
   const clearPrevTimerRef = useRef<number | null>(null);
+  const dynamicCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
+
+  const isDynamic = useMemo(() => {
+    const hasBackdrop = Boolean(
+      slide.animatedBackdrop &&
+        slide.animatedBackdrop.id !== 'none' &&
+        slide.animatedBackdrop.intensity > 0
+    );
+    const hasVideo = slide.layers.some(
+      (l) =>
+        l.type === 'video' &&
+        l.visible &&
+        (maxBuildStep === undefined || (l.buildStep || 0) <= maxBuildStep)
+    );
+    return hasBackdrop || hasVideo;
+  }, [slide.animatedBackdrop, slide.layers, maxBuildStep]);
 
   const isZoomed = !cameraTransform.startsWith('scale(1)');
   const effectiveTransition: TransitionType = isSameSlideReveal ? 'crossfade' : transition;
@@ -436,7 +492,9 @@ const LiveSlideFrame: React.FC<{
     direction,
   });
 
+  // Static fast-path (unchanged crisp JPEG + CSS transitions)
   useEffect(() => {
+    if (isDynamic) return;
     let alive = true;
     renderFullSlideToCanvas(slide, undefined, 1, maxBuildStep)
       .then((c) => {
@@ -470,13 +528,112 @@ const LiveSlideFrame: React.FC<{
         setIsSameSlideReveal(sameSlide);
         setImgSrc(url);
         setFrameTick((t) => t + 1);
-        onRendered?.(url, c);
+        onRenderedRef.current?.(url, c);
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [slide, maxBuildStep]);
+  }, [slide, maxBuildStep, isDynamic]);
+
+  // Dynamic path: live B-roll <video> elements + procedural animated backdrop compositor
+  useEffect(() => {
+    if (!isDynamic) return;
+    let alive = true;
+    const videoEls = new Map<string, HTMLVideoElement>();
+    let intervalId: number | null = null;
+    let staticPlate: HTMLCanvasElement | null = null;
+    const startMs = performance.now();
+
+    const setup = async () => {
+      staticPlate = await renderBackgroundPlateCanvas(slide);
+      if (!alive) return;
+
+      const visibleVideos = slide.layers.filter(
+        (l): l is VideoOverlayLayer =>
+          l.type === 'video' &&
+          l.visible &&
+          (maxBuildStep === undefined || (l.buildStep || 0) <= maxBuildStep)
+      );
+
+      for (const vl of visibleVideos) {
+        const url = await resolveVideoAssetUrl(vl.assetKey);
+        if (!alive || !url) continue;
+        const v = document.createElement('video');
+        v.src = url;
+        v.loop = vl.loop !== false;
+        v.muted = vl.muted !== false;
+        v.volume = Math.max(0, Math.min(1, vl.volume ?? 0.7));
+        v.playbackRate = Math.max(0.5, Math.min(2, vl.playbackRate ?? 1));
+        v.playsInline = true;
+        v.preload = 'auto';
+        v.crossOrigin = 'anonymous';
+        void v.play().catch(() => {
+          // If autoplay with audio was blocked, retry muted
+          v.muted = true;
+          void v.play().catch(() => {});
+        });
+        videoEls.set(vl.id, v);
+      }
+
+      if (!alive) return;
+      let busy = false;
+      let firstPush = true;
+      const stepMs = batterySaverMode ? 56 : 33;
+
+      const tick = async () => {
+        if (!alive || busy) return;
+        busy = true;
+        try {
+          const tSec = (performance.now() - startMs) / 1000;
+          const composed = await renderFullSlideToCanvas(
+            slide,
+            staticPlate || undefined,
+            1,
+            maxBuildStep,
+            { liveVideoElements: videoEls, backdropTimeSec: tSec }
+          );
+          if (!alive) return;
+          const target = dynamicCanvasRef.current;
+          if (target) {
+            if (target.width !== CANVAS_WIDTH || target.height !== CANVAS_HEIGHT) {
+              target.width = CANVAS_WIDTH;
+              target.height = CANVAS_HEIGHT;
+            }
+            const tctx = target.getContext('2d');
+            tctx?.drawImage(composed, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            onRenderedRef.current?.(firstPush ? target.toDataURL('image/jpeg', 0.85) : '', target);
+            firstPush = false;
+          }
+        } catch {
+          // ignore transient frame error
+        } finally {
+          busy = false;
+        }
+      };
+
+      void tick();
+      intervalId = window.setInterval(() => {
+        void tick();
+      }, stepMs);
+    };
+
+    void setup();
+
+    return () => {
+      alive = false;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      videoEls.forEach((v) => {
+        try {
+          v.pause();
+          v.src = '';
+        } catch {
+          // ignore
+        }
+      });
+      videoEls.clear();
+    };
+  }, [slide, maxBuildStep, isDynamic, batterySaverMode]);
 
   useEffect(() => {
     return () => {
@@ -491,7 +648,22 @@ const LiveSlideFrame: React.FC<{
       className={`relative w-full h-full overflow-hidden bg-black flex items-center justify-center ${className}`}
       style={cfg.needsPerspective ? { perspective: '1400px' } : undefined}
     >
-      {imgSrc ? (
+      {isDynamic ? (
+        <div
+          className="relative w-full h-full transition-transform duration-[850ms] ease-[cubic-bezier(0.22,1,0.36,1)] origin-center flex items-center justify-center"
+          style={{
+            transform: cameraTransform,
+            transformStyle: cfg.needsPerspective ? 'preserve-3d' : undefined,
+          }}
+        >
+          <canvas
+            ref={dynamicCanvasRef}
+            width={CANVAS_WIDTH}
+            height={CANVAS_HEIGHT}
+            className={`w-full h-full object-contain ${cfg.enterClass}`}
+          />
+        </div>
+      ) : imgSrc ? (
         <div
           className="relative w-full h-full transition-transform duration-[850ms] ease-[cubic-bezier(0.22,1,0.36,1)] origin-center"
           style={{
@@ -759,6 +931,35 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
   const [audiencePopoverOpen, setAudiencePopoverOpen] = useState(false);
   const [handsFreePopoverOpen, setHandsFreePopoverOpen] = useState(false);
+  const [rtmpPopoverOpen, setRtmpPopoverOpen] = useState(false);
+
+  // Option 3 AVANZADO: Jump-Cut IA Silence Remover state
+  const [jumpCutConfig, setJumpCutConfig] = useState<JumpCutConfig>(() =>
+    createJumpCutConfig('natural')
+  );
+  const [jumpCutAnalysis, setJumpCutAnalysis] = useState<JumpCutAnalysis | null>(null);
+  const [jumpCutAnalyzing, setJumpCutAnalyzing] = useState(false);
+  const [jumpCutApplyOnExport, setJumpCutApplyOnExport] = useState(true);
+  const [jumpCutPreviewSkip, setJumpCutPreviewSkip] = useState(false);
+
+  // Option 4 AVANZADO: Voice-Follow Teleprompter Pro state
+  const [teleprompterSnap, setTeleprompterSnap] = useState<VoiceTeleprompterSnapshot>(() =>
+    voiceTeleprompter.getSnapshot()
+  );
+  const [teleprompterMirror, setTeleprompterMirror] = useState(false);
+  const [teleprompterAutoAdvance, setTeleprompterAutoAdvance] = useState(false);
+  const activeWordElRef = useRef<HTMLButtonElement | null>(null);
+  const autoAdvancedSlideIdxRef = useRef<number>(-1);
+
+  // Option 6: Direct RTMP / RTMPS Live Streaming state
+  const [rtmpSettings, setRtmpSettings] = useState<RtmpStreamSettings>(() => loadRtmpSettings());
+  const [rtmpStatus, setRtmpStatus] = useState<RtmpLiveStatus>(IDLE_RTMP_STATUS);
+  const [rtmpValidationError, setRtmpValidationError] = useState<string | null>(null);
+  const rtmpVideoIntervalRef = useRef<number | null>(null);
+  const rtmpAudioCtxRef = useRef<AudioContext | null>(null);
+  const rtmpMicStreamRef = useRef<MediaStream | null>(null);
+  const rtmpCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rtmpBeautyBufsRef = useRef(createBeautyScratchBuffers());
 
   // Pillar 1: Live Audio Studio state
   const [audioState, setAudioState] = useState<LiveAudioState>(() => liveAudioStudio.getState());
@@ -1048,7 +1249,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
 
   const handleSlideRendered = useCallback(
     (url: string, canvas: HTMLCanvasElement) => {
-      setCurrentDataUrl(url);
+      if (url) setCurrentDataUrl(url);
       const prev = renderedCanvasRef.current;
       const sameSlide = Boolean(
         lastRenderedSlideIdRef.current && slide && lastRenderedSlideIdRef.current === slide.id
@@ -1478,6 +1679,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         remoteAudioStream: remoteAudioStreamRef.current,
         extraAudioStream: studioBusStream,
         noiseReduction: audioState.noiseReduction,
+        onVoiceLevel: (lvl) => voiceTeleprompter.feedExternalVoiceLevel(lvl),
         preferMp4: true,
         getFrameState: () => ({
           currentCanvas: renderedCanvasRef.current,
@@ -1553,6 +1755,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       setTrimStartSec(0);
       setTrimEndSec(0);
       setExportBusy(null);
+      setJumpCutAnalysis(null);
+      setJumpCutAnalyzing(false);
+      setJumpCutPreviewSkip(false);
       return;
     }
     const dur = Math.max(1, Number((completedRecording.durationMs / 1000).toFixed(2)));
@@ -1560,18 +1765,54 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     setTrimStartSec(0);
     setTrimEndSec(dur);
     setExportBusy(null);
+    setJumpCutAnalysis(null);
+    setJumpCutAnalyzing(false);
+    setJumpCutPreviewSkip(false);
+    setJumpCutApplyOnExport(true);
   }, [completedRecording]);
+
+  const handleAnalyzeJumpCut = useCallback(
+    async (overrideConfig?: JumpCutConfig) => {
+      if (!completedRecording || jumpCutAnalyzing) return;
+      const cfg = overrideConfig ?? jumpCutConfig;
+      setJumpCutAnalyzing(true);
+      try {
+        const dur = Math.max(0.5, previewDurationSec || completedRecording.durationMs / 1000);
+        const analysis = await analyzeVideoBlobForJumpCut(completedRecording.blob, cfg, dur);
+        setJumpCutAnalysis(analysis);
+        if (analysis.cutCount > 0) {
+          showNotice(
+            `Jump-Cut listo: ${analysis.cutCount} silencios detectados (-${analysis.savedPct}%)`,
+            'info'
+          );
+        } else {
+          showNotice(analysis.warning || 'No se encontraron silencios largos para cortar.', 'warn');
+        }
+      } catch {
+        showNotice('Error al analizar silencios de la grabación.', 'error');
+      } finally {
+        setJumpCutAnalyzing(false);
+      }
+    },
+    [completedRecording, jumpCutAnalyzing, jumpCutConfig, previewDurationSec, showNotice]
+  );
 
   const handleExportRecording = useCallback(
     async (destination: 'gallery' | 'share-only') => {
       if (!completedRecording || exportBusy) return;
       setExportBusy(destination === 'gallery' ? 'gallery' : 'share');
       try {
+        const useJumpCut =
+          jumpCutApplyOnExport &&
+          jumpCutAnalysis &&
+          jumpCutAnalysis.cutCount > 0 &&
+          jumpCutAnalysis.keepRanges.length > 0;
         const res = await exportCompletedRecording(completedRecording, {
           destination,
           startSec: trimStartSec,
           endSec: trimEndSec,
           durationSec: Math.max(0.5, previewDurationSec || completedRecording.durationMs / 1000),
+          jumpCutSegments: useJumpCut ? jumpCutAnalysis.keepRanges : undefined,
         });
         showNotice(res.message, 'info');
       } catch (err) {
@@ -1584,7 +1825,16 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         setExportBusy(null);
       }
     },
-    [completedRecording, exportBusy, trimStartSec, trimEndSec, previewDurationSec, showNotice]
+    [
+      completedRecording,
+      exportBusy,
+      trimStartSec,
+      trimEndSec,
+      previewDurationSec,
+      jumpCutApplyOnExport,
+      jumpCutAnalysis,
+      showNotice,
+    ]
   );
 
   slideActionsRef.current = {
@@ -1759,14 +2009,272 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   }, [bluetoothKeysEnabled, handleHandsFreeAction]);
 
   const openOnlyPopover = useCallback(
-    (target: 'none' | 'studio' | 'audio' | 'audience' | 'handsfree') => {
+    (target: 'none' | 'studio' | 'audio' | 'audience' | 'handsfree' | 'rtmp') => {
       setStudioPopoverOpen(target === 'studio');
       setAudioPopoverOpen(target === 'audio');
       setAudiencePopoverOpen(target === 'audience');
       setHandsFreePopoverOpen(target === 'handsfree');
+      setRtmpPopoverOpen(target === 'rtmp');
     },
     []
   );
+
+  // ---------- Option 4 AVANZADO: Voice-Follow Teleprompter Pro ----------
+  useEffect(() => {
+    const unsub = voiceTeleprompter.subscribe((snap) => {
+      setTeleprompterSnap(snap);
+    });
+    return () => {
+      unsub();
+    };
+  }, []);
+
+  const currentScriptJoined = useMemo(
+    () => slide.script.map((p) => p.text).join('\n\n'),
+    [slide.script]
+  );
+
+  useEffect(() => {
+    voiceTeleprompter.setScript(currentScriptJoined, true);
+    autoAdvancedSlideIdxRef.current = -1;
+  }, [slide.id, currentScriptJoined]);
+
+  useEffect(() => {
+    if (!teleprompterSnap.active) return;
+    activeWordElRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [teleprompterSnap.active, teleprompterSnap.currentWordIndex]);
+
+  useEffect(() => {
+    if (
+      !teleprompterSnap.active ||
+      !teleprompterAutoAdvance ||
+      !teleprompterSnap.reachedEnd ||
+      teleprompterSnap.totalWords < 2
+    ) {
+      return;
+    }
+    if (autoAdvancedSlideIdxRef.current === index) return;
+    if (index < project.slides.length - 1 || buildStep < maxBuildStep) {
+      autoAdvancedSlideIdxRef.current = index;
+      const t = window.setTimeout(() => {
+        slideActionsRef.current.goNext();
+      }, 900);
+      return () => window.clearTimeout(t);
+    }
+  }, [
+    teleprompterSnap.active,
+    teleprompterSnap.reachedEnd,
+    teleprompterSnap.totalWords,
+    teleprompterAutoAdvance,
+    index,
+    project.slides.length,
+    buildStep,
+    maxBuildStep,
+  ]);
+
+  const handleToggleVoiceTeleprompter = useCallback(() => {
+    if (teleprompterSnap.active) {
+      voiceTeleprompter.stop();
+      showNotice('Teleprompter por voz detenido', 'info');
+    } else {
+      void voiceTeleprompter.start();
+      showNotice('Teleprompter siguiendo tu voz (es-ES / fallback offline)', 'info');
+    }
+  }, [teleprompterSnap.active, showNotice]);
+
+  // ---------- Option 6: Direct RTMP / RTMPS Live Streaming ----------
+  useEffect(() => {
+    return subscribeNativeRtmpEvent((st) => {
+      setRtmpStatus(st);
+    });
+  }, []);
+
+  const stopRtmpFeeders = useCallback(() => {
+    if (rtmpVideoIntervalRef.current !== null) {
+      window.clearInterval(rtmpVideoIntervalRef.current);
+      rtmpVideoIntervalRef.current = null;
+    }
+    rtmpMicStreamRef.current?.getTracks().forEach((t) => t.stop());
+    rtmpMicStreamRef.current = null;
+    if (rtmpAudioCtxRef.current && rtmpAudioCtxRef.current.state !== 'closed') {
+      rtmpAudioCtxRef.current.close().catch(() => {});
+    }
+    rtmpAudioCtxRef.current = null;
+  }, []);
+
+  const handleChangeRtmpSettings = useCallback((next: RtmpStreamSettings) => {
+    setRtmpSettings(next);
+    setRtmpValidationError(null);
+    saveRtmpSettings(next);
+  }, []);
+
+  const handleStopRtmpStream = useCallback(() => {
+    stopRtmpFeeders();
+    stopNativeRtmpStream();
+    setRtmpStatus((prev) => ({
+      ...prev,
+      status: prev.status === 'error' ? 'error' : 'stopped',
+      bitrateKbps: 0,
+      fps: 0,
+    }));
+    showNotice('Transmisión en vivo detenida', 'info');
+  }, [stopRtmpFeeders, showNotice]);
+
+  const handleStartRtmpStream = useCallback(async () => {
+    const check = validateRtmpSettings(rtmpSettings);
+    if (!check.ok) {
+      setRtmpValidationError(check.error || 'Configuración RTMP inválida.');
+      return;
+    }
+    setRtmpValidationError(null);
+    if (!isAndroidNativeApp()) {
+      setRtmpValidationError(
+        'La transmisión RTMP/RTMPS directa por hardware requiere el APK de Android.'
+      );
+      return;
+    }
+
+    const quality = RTMP_QUALITY_PRESETS[rtmpSettings.qualityId];
+    const dims = resolveRtmpDimensions(rtmpSettings.aspect);
+    const platformName = RTMP_PLATFORMS[rtmpSettings.platformId].label;
+
+    const initial = startNativeRtmpStream({
+      url: rtmpSettings.serverUrl,
+      streamKey: rtmpSettings.streamKey,
+      width: dims.width,
+      height: dims.height,
+      fps: quality.fps,
+      bitrateKbps: quality.bitrateKbps,
+      audioBitrateKbps: 128,
+      platform: platformName,
+    });
+    if (!initial) {
+      setRtmpValidationError('El motor nativo RTMP no está disponible en esta compilación.');
+      return;
+    }
+    setRtmpStatus(initial);
+    showNotice(`Conectando con ${platformName}...`, 'info');
+  }, [rtmpSettings, showNotice]);
+
+  // Run ~20 FPS JPEG video feeder + 44.1 kHz PCM audio feeder while RTMP status === 'live'
+  useEffect(() => {
+    if (rtmpStatus.status !== 'live') {
+      stopRtmpFeeders();
+      return;
+    }
+
+    const dims = resolveRtmpDimensions(rtmpSettings.aspect);
+    if (!rtmpCanvasRef.current) {
+      rtmpCanvasRef.current = document.createElement('canvas');
+    }
+    const canvas = rtmpCanvasRef.current;
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    const pushFrame = () => {
+      if (!ctx) return;
+      ctx.fillStyle = '#07090D';
+      ctx.fillRect(0, 0, dims.width, dims.height);
+      const st = liveFrameStateRef.current;
+      if (!st.blackout && renderedCanvasRef.current) {
+        const src = renderedCanvasRef.current;
+        if (rtmpSettings.aspect === '9:16') {
+          const sw = dims.width - 28;
+          const sh = Math.round((sw * 9) / 16);
+          ctx.drawImage(src, 14, Math.round((dims.height - sh) / 2), sw, sh);
+        } else {
+          ctx.drawImage(src, 0, 0, dims.width, dims.height);
+        }
+        // Facecam PiP overlay if active
+        if (
+          st.facecamConfig.enabled &&
+          cameraVideoRef.current &&
+          cameraVideoRef.current.readyState >= 2
+        ) {
+          const rect = computeFacecamRect(dims.width, dims.height, st.facecamConfig);
+          const processed = aiCameraEngine.processFrame(
+            cameraVideoRef.current,
+            st.facecamConfig,
+            cameraSource === 'remote'
+          );
+          if (processed) {
+            drawProcessedFacecamToContext(ctx, processed, rect, {
+              transparentCutout: st.facecamConfig.virtualBg.mode === 'transparent',
+              drawFrameBorder: st.facecamConfig.virtualBg.mode !== 'transparent',
+            });
+          } else {
+            drawBeautifiedCameraFrame(
+              ctx,
+              cameraVideoRef.current,
+              rect,
+              st.facecamConfig,
+              rtmpBeautyBufsRef.current
+            );
+          }
+        }
+      }
+      try {
+        pushNativeRtmpVideoFrame(canvas.toDataURL('image/jpeg', 0.72));
+      } catch {
+        // ignore transient encoding error
+      }
+    };
+
+    pushFrame();
+    rtmpVideoIntervalRef.current = window.setInterval(pushFrame, 50);
+
+    // Lightweight PCM audio feeder (skipped gracefully if mic unavailable/denied)
+    let cancelled = false;
+    if (
+      rtmpSettings.includeAudio &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.getUserMedia &&
+      typeof AudioContext !== 'undefined'
+    ) {
+      navigator.mediaDevices
+        .getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        })
+        .then(async (stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          rtmpMicStreamRef.current = stream;
+          const actx = new AudioContext({ sampleRate: 44100 });
+          rtmpAudioCtxRef.current = actx;
+          if (actx.state === 'suspended') {
+            await actx.resume().catch(() => {});
+          }
+          const src = actx.createMediaStreamSource(stream);
+          const proc = actx.createScriptProcessor(2048, 1, 1);
+          proc.onaudioprocess = (ev) => {
+            if (cancelled) return;
+            const input = ev.inputBuffer.getChannelData(0);
+            pushNativeRtmpAudioPcm(float32ToInt16PcmBase64(input));
+          };
+          src.connect(proc);
+          const silentGain = actx.createGain();
+          silentGain.gain.value = 0;
+          proc.connect(silentGain);
+          silentGain.connect(actx.destination);
+        })
+        .catch(() => {
+          // Video stream continues even if mic denied
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      stopRtmpFeeders();
+    };
+  }, [rtmpStatus.status, rtmpSettings.aspect, rtmpSettings.includeAudio, cameraSource, stopRtmpFeeders]);
 
   const handleSelectMusicTrack = useCallback(
     (trackId: MusicTrackId) => {
@@ -1922,6 +2430,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         activeRecRef.current.stop().catch(() => {});
       }
       gestureDetectorRef.current?.stop();
+      voiceTeleprompter.stop();
+      stopRtmpFeeders();
+      stopNativeRtmpStream();
       liveAudioStudio.stopMusic();
       liveAudioStudio.stopAmbientDuckingMic();
       stopAudienceStageHub();
@@ -1997,7 +2508,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         e.preventDefault();
         cycleCamera();
       } else if (e.key === 'Escape') {
-        if (studioPopoverOpen || audioPopoverOpen || audiencePopoverOpen || handsFreePopoverOpen) {
+        if (
+          studioPopoverOpen ||
+          audioPopoverOpen ||
+          audiencePopoverOpen ||
+          handsFreePopoverOpen ||
+          rtmpPopoverOpen
+        ) {
           openOnlyPopover('none');
         } else if (!document.fullscreenElement) {
           onClose();
@@ -2017,6 +2534,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     audioPopoverOpen,
     audiencePopoverOpen,
     handsFreePopoverOpen,
+    rtmpPopoverOpen,
     bluetoothKeysEnabled,
     handleHandsFreeAction,
     openOnlyPopover,
@@ -2292,6 +2810,29 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             >
               <Hand className="w-3.5 h-3.5" />
               <span className="hidden 2xl:inline">Gestos</span>
+            </button>
+            <button
+              id="btn-live-rtmp"
+              type="button"
+              onClick={() => openOnlyPopover(rtmpPopoverOpen ? 'none' : 'rtmp')}
+              title="Transmisión en Vivo directa (YouTube, Facebook RTMPS, Twitch, RTMP)"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition relative ${
+                rtmpPopoverOpen
+                  ? 'bg-red-500 text-white'
+                  : rtmpStatus.status === 'live'
+                    ? 'bg-red-500/25 text-red-200 ring-1 ring-red-400/50'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Radio
+                className={`w-3.5 h-3.5 ${rtmpStatus.status === 'live' ? 'animate-pulse text-red-300' : ''}`}
+              />
+              <span className="hidden 2xl:inline">
+                {rtmpStatus.status === 'live' ? 'EN VIVO' : 'Transmitir'}
+              </span>
+              {rtmpStatus.status === 'live' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-ping" />
+              )}
             </button>
           </div>
 
@@ -2583,6 +3124,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 direction={navDirection}
                 maxBuildStep={buildStep}
                 cameraTransform={cameraTransform}
+                batterySaverMode={batterySaverMode}
                 onRendered={handleSlideRendered}
               />
               <StageOverlays
@@ -2652,6 +3194,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     direction={navDirection}
                     maxBuildStep={buildStep}
                     cameraTransform={cameraTransform}
+                    batterySaverMode={batterySaverMode}
                     onRendered={handleSlideRendered}
                   />
                   <StageOverlays
@@ -2758,36 +3301,155 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             </div>
           </div>
 
-          {/* Right: Large Numbered Oral Script Teleprompter */}
+          {/* Right: Large Numbered Oral Script Teleprompter (Voice-Follow Pro) */}
           <div className="rounded-xl bg-[#11141A] border border-white/[0.08] flex flex-col min-h-0 overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between bg-[#0E1117]/80">
-              <div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#D4A853]">
-                  Guion del Presentador
+            <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#0E1117]/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#D4A853] flex items-center gap-1.5">
+                    <span>Guion del Presentador</span>
+                    {teleprompterSnap.active && (
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[9px] font-mono border ${
+                          teleprompterSnap.adLibbing
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                            : teleprompterSnap.mode === 'asr'
+                              ? 'bg-[#10B981]/20 border-[#10B981]/50 text-[#6EE7B7]'
+                              : 'bg-[#38BDF8]/20 border-[#38BDF8]/50 text-[#7DD3FC]'
+                        }`}
+                      >
+                        {teleprompterSnap.adLibbing
+                          ? 'Improvisando…'
+                          : teleprompterSnap.mode === 'asr'
+                            ? 'Voz IA'
+                            : 'Acústico offline'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[13px] font-semibold text-[#F1F5F9] truncate">{slide.title}</div>
                 </div>
-                <div className="text-[13px] font-semibold text-[#F1F5F9]">{slide.title}</div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    id="btn-voice-teleprompter-toggle"
+                    type="button"
+                    onClick={handleToggleVoiceTeleprompter}
+                    className={`h-7 px-2.5 rounded-md border text-[10.5px] font-semibold inline-flex items-center gap-1 transition ${
+                      teleprompterSnap.active
+                        ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                        : 'bg-[#181C24] hover:bg-[#222834] text-[#E2E8F0] border-white/[0.1]'
+                    }`}
+                  >
+                    <Mic className="w-3 h-3" />
+                    <span>{teleprompterSnap.active ? 'Siguiendo' : 'Seguir voz'}</span>
+                  </button>
+                  <button
+                    onClick={() => setScriptFontSize((s) => Math.max(15, s - 2))}
+                    className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                  >
+                    A-
+                  </button>
+                  <button
+                    onClick={() => setScriptFontSize((s) => Math.min(34, s + 2))}
+                    className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                  >
+                    A+
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] text-[#94A3B8]">
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="font-mono text-[#F3CF86]">{teleprompterSnap.wpm} WPM</span>
+                  <input
+                    type="range"
+                    min={100}
+                    max={200}
+                    step={5}
+                    value={teleprompterSnap.wpm}
+                    onChange={(e) => voiceTeleprompter.setWpm(Number(e.target.value))}
+                    className="w-16 accent-[#D4A853] h-1 cursor-pointer"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer hover:text-white">
+                  <input
+                    type="checkbox"
+                    checked={teleprompterAutoAdvance}
+                    onChange={(e) => setTeleprompterAutoAdvance(e.target.checked)}
+                    className="accent-[#10B981]"
+                  />
+                  <span>Auto-avanzar lámina</span>
+                </label>
                 <button
-                  onClick={() => setScriptFontSize((s) => Math.max(15, s - 2))}
-                  className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                  type="button"
+                  onClick={() => setTeleprompterMirror((v) => !v)}
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] font-medium ${
+                    teleprompterMirror
+                      ? 'bg-[#38BDF8]/20 border-[#38BDF8]/50 text-[#7DD3FC]'
+                      : 'bg-[#181C24] border-white/[0.08] text-[#94A3B8]'
+                  }`}
                 >
-                  A-
+                  Espejo
                 </button>
                 <button
-                  onClick={() => setScriptFontSize((s) => Math.min(34, s + 2))}
-                  className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                  type="button"
+                  onClick={() => voiceTeleprompter.reset()}
+                  className="px-1.5 py-0.5 rounded border border-white/[0.08] bg-[#181C24] text-[#94A3B8] hover:text-white text-[9.5px]"
                 >
-                  A+
+                  Reiniciar
                 </button>
               </div>
+              {teleprompterSnap.active && teleprompterSnap.errorMessage && (
+                <div className="text-[9.5px] text-amber-200/90 leading-snug">
+                  {teleprompterSnap.errorMessage}
+                </div>
+              )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            <div
+              className="flex-1 overflow-y-auto p-5 space-y-5"
+              style={teleprompterMirror ? { transform: 'scaleX(-1)' } : undefined}
+            >
               {slide.script.length === 0 || slide.script.every((p) => !p.text.trim()) ? (
                 <p className="text-[#64748B] italic text-sm">
                   Esta lámina aún no tiene guion asignado.
                 </p>
+              ) : teleprompterSnap.active ? (
+                <div
+                  className="rounded-xl bg-[#181C24] border border-white/[0.08] p-4 leading-relaxed flex flex-wrap gap-x-1.5 gap-y-2 items-baseline"
+                  style={{ fontSize: `${scriptFontSize}px` }}
+                >
+                  {voiceTeleprompter.getTokens().map((tok) => {
+                    const isCurrent = tok.index === teleprompterSnap.currentWordIndex;
+                    const isPast = tok.index < teleprompterSnap.currentWordIndex;
+                    if (tok.isCue) {
+                      return (
+                        <span
+                          key={tok.index}
+                          className="px-2 py-0.5 rounded-full text-[0.65em] font-semibold bg-[#D4A853]/18 border border-[#D4A853]/45 text-[#F3CF86]"
+                        >
+                          {tok.raw}
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        key={tok.index}
+                        ref={isCurrent ? activeWordElRef : undefined}
+                        type="button"
+                        onClick={() => voiceTeleprompter.jumpToWord(tok.index)}
+                        className={`rounded px-1 transition text-left ${
+                          isCurrent
+                            ? 'bg-[#D4A853]/30 text-[#FEF08A] ring-1 ring-[#D4A853] shadow-[0_0_16px_rgba(212,168,83,0.45)] font-semibold'
+                            : isPast
+                              ? 'text-[#64748B]'
+                              : 'text-[#F1F5F9] hover:text-[#F3CF86]'
+                        }`}
+                      >
+                        {tok.raw}
+                      </button>
+                    );
+                  })}
+                </div>
               ) : (
                 slide.script.map((para, pIdx) => (
                   <div
@@ -2930,7 +3592,20 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onChangeDefaultSlideTargetSec={setDefaultSlideTargetSec}
       />
 
-      {/* Post-Recording Verification, Fast Trim, Gallery Save & Native Share Modal */}
+      <LiveRtmpPopover
+        open={rtmpPopoverOpen}
+        onClose={() => setRtmpPopoverOpen(false)}
+        settings={rtmpSettings}
+        onChangeSettings={handleChangeRtmpSettings}
+        status={rtmpStatus}
+        onStartStream={() => {
+          void handleStartRtmpStream();
+        }}
+        onStopStream={handleStopRtmpStream}
+        validationError={rtmpValidationError}
+      />
+
+      {/* Post-Recording Verification, Fast Trim, Jump-Cut IA, Gallery Save & Native Share Modal */}
       {completedRecording && (() => {
         const effectiveDur = Math.max(0.5, previewDurationSec || completedRecording.durationMs / 1000);
         const trimInfo = clampTrimRange(trimStartSec, trimEndSec || effectiveDur, effectiveDur);
@@ -2938,6 +3613,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         const leftPct = effectiveDur > 0 ? Math.max(0, Math.min(100, (trimInfo.startSec / effectiveDur) * 100)) : 0;
         const widthPct = effectiveDur > 0 ? Math.max(1, Math.min(100 - leftPct, (trimmedLen / effectiveDur) * 100)) : 100;
         const isVertical = completedRecording.aspect === '9:16';
+        const willJumpCut = Boolean(
+          jumpCutApplyOnExport &&
+            jumpCutAnalysis &&
+            jumpCutAnalysis.cutCount > 0 &&
+            jumpCutAnalysis.keepRanges.length > 0
+        );
+        const silenceSegments =
+          jumpCutAnalysis?.segments.filter((s) => s.kind === 'silence') ?? [];
 
         return (
           <div
@@ -2952,7 +3635,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                   </span>
                   <div>
                     <h3 className="text-[14px] font-semibold text-white">
-                      Grabación lista para recortar, guardar o compartir
+                      Grabación lista para recortar, limpiar silencios o compartir
                     </h3>
                     <p className="text-[11px] text-[#94A3B8]">
                       Guarda directo en Galería (Movies/LuminaSlide) o comparte por WhatsApp, TikTok o Drive
@@ -2988,6 +3671,23 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     }}
                     onTimeUpdate={(e) => {
                       const vid = e.currentTarget;
+                      if (!vid.paused && jumpCutPreviewSkip && jumpCutAnalysis?.keepRanges.length) {
+                        const jumpTo = findNextJumpCutSeekTime(
+                          vid.currentTime,
+                          jumpCutAnalysis.keepRanges
+                        );
+                        if (jumpTo !== null) {
+                          const lastEnd =
+                            jumpCutAnalysis.keepRanges[jumpCutAnalysis.keepRanges.length - 1].endSec;
+                          if (jumpTo >= lastEnd - 0.04) {
+                            vid.pause();
+                            vid.currentTime = jumpCutAnalysis.keepRanges[0].startSec;
+                          } else {
+                            vid.currentTime = jumpTo;
+                          }
+                          return;
+                        }
+                      }
                       if (
                         trimInfo.isTrimmed &&
                         !vid.paused &&
@@ -3132,6 +3832,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                       type="button"
                       disabled={exportBusy !== null}
                       onClick={() => {
+                        setJumpCutPreviewSkip(false);
                         const vid = previewVideoRef.current;
                         if (!vid) return;
                         vid.currentTime = trimInfo.startSec;
@@ -3160,6 +3861,223 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Jump-Cut IA: Intelligent Silence Remover */}
+                <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[12px] font-semibold text-[#F1F5F9]">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      <span>Jump-Cut IA (Eliminar silencios)</span>
+                      {jumpCutAnalysis && jumpCutAnalysis.cutCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#10B981]/18 border border-[#10B981]/40 text-[9.5px] font-mono text-[#6EE7B7]">
+                          Ahorras {jumpCutAnalysis.totalCutSec.toFixed(1)}s (-{jumpCutAnalysis.savedPct}%) · {jumpCutAnalysis.cutCount} cortes
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      id="btn-jumpcut-analyze"
+                      type="button"
+                      disabled={jumpCutAnalyzing || exportBusy !== null}
+                      onClick={() => void handleAnalyzeJumpCut()}
+                      className="h-7 px-3 rounded-lg bg-[#38BDF8]/18 hover:bg-[#38BDF8]/28 border border-[#38BDF8]/45 text-[11px] font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {jumpCutAnalyzing ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <SlidersHorizontal className="w-3 h-3" />
+                      )}
+                      {jumpCutAnalysis ? 'Re-analizar' : 'Analizar silencios'}
+                    </button>
+                  </div>
+
+                  {/* 3 Presets */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['dinamico', 'natural', 'pausas-largas'] as JumpCutPresetId[]).map((pid) => {
+                      const preset = JUMP_CUT_PRESETS[pid];
+                      const active = jumpCutConfig.presetId === pid;
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          disabled={jumpCutAnalyzing || exportBusy !== null}
+                          onClick={() => {
+                            const nextCfg = createJumpCutConfig(pid);
+                            setJumpCutConfig(nextCfg);
+                            if (jumpCutAnalysis) {
+                              void handleAnalyzeJumpCut(nextCfg);
+                            }
+                          }}
+                          className={`px-2 py-1.5 rounded-lg border text-left transition ${
+                            active
+                              ? 'bg-[#38BDF8]/18 border-[#38BDF8]/60 text-white'
+                              : 'bg-[#090B0E] border-white/[0.08] text-[#94A3B8] hover:border-white/[0.2]'
+                          }`}
+                        >
+                          <div className="text-[10.5px] font-semibold">{preset.label}</div>
+                          <div className="text-[9px] opacity-75 truncate">{preset.description}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Fine Sliders */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[10px] text-[#94A3B8]">
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span>Umbral</span>
+                        <span className="font-mono text-[#F3CF86]">{jumpCutConfig.thresholdDb} dB</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-50}
+                        max={-18}
+                        step={1}
+                        value={jumpCutConfig.thresholdDb}
+                        onChange={(e) =>
+                          setJumpCutConfig((prev) => ({
+                            ...prev,
+                            thresholdDb: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span>Silencio mín.</span>
+                        <span className="font-mono text-[#7DD3FC]">{jumpCutConfig.minSilenceSec.toFixed(2)}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1.5}
+                        step={0.05}
+                        value={jumpCutConfig.minSilenceSec}
+                        onChange={(e) =>
+                          setJumpCutConfig((prev) => ({
+                            ...prev,
+                            minSilenceSec: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[#38BDF8] h-1.5 cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span>Margen (Padding)</span>
+                        <span className="font-mono text-[#34D399]">{jumpCutConfig.paddingSec.toFixed(2)}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.04}
+                        max={0.35}
+                        step={0.02}
+                        value={jumpCutConfig.paddingSec}
+                        onChange={(e) =>
+                          setJumpCutConfig((prev) => ({
+                            ...prev,
+                            paddingSec: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[#10B981] h-1.5 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+
+                  {/* 120-Bar Waveform Timeline */}
+                  {jumpCutAnalysis && (
+                    <div className="space-y-2.5">
+                      <div className="h-12 rounded-lg bg-[#090B0E] border border-white/[0.08] px-1.5 py-1.5 flex items-center gap-[1px]">
+                        {jumpCutAnalysis.waveformPeaks.map((pk, idx) => {
+                          const barTime = (idx / Math.max(1, jumpCutAnalysis.waveformPeaks.length)) * jumpCutAnalysis.durationSec;
+                          const inCutSilence = jumpCutAnalysis.segments.some(
+                            (s) =>
+                              s.kind === 'silence' &&
+                              !s.kept &&
+                              barTime >= s.startSec &&
+                              barTime <= s.endSec
+                          );
+                          return (
+                            <div
+                              key={idx}
+                              className={`flex-1 rounded-full transition-colors ${
+                                inCutSilence ? 'bg-red-500/45' : 'bg-[#10B981]/85'
+                              }`}
+                              style={{ height: `${Math.max(12, Math.round(pk * 100))}%` }}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      {jumpCutAnalysis.warning && (
+                        <div className="text-[10px] text-amber-200 bg-amber-500/12 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                          {jumpCutAnalysis.warning}
+                        </div>
+                      )}
+
+                      {silenceSegments.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[9.5px] uppercase tracking-wider text-[#64748B] font-semibold">
+                            Pausas detectadas (toca para conservar una pausa dramática)
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                            {silenceSegments.map((seg, i) => (
+                              <button
+                                key={seg.id}
+                                type="button"
+                                onClick={() =>
+                                  setJumpCutAnalysis((prev) =>
+                                    prev ? recomputeJumpCutAfterToggles(prev, seg.id) : prev
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono border transition ${
+                                  seg.kept
+                                    ? 'bg-[#D4A853]/20 border-[#D4A853]/55 text-[#F3CF86]'
+                                    : 'bg-red-500/15 border-red-500/40 text-red-200'
+                                }`}
+                              >
+                                Pausa {i + 1} ({(seg.endSec - seg.startSec).toFixed(1)}s) ·{' '}
+                                {seg.kept ? 'Conservar' : 'Cortar'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <button
+                          id="btn-jumpcut-preview"
+                          type="button"
+                          disabled={exportBusy !== null || jumpCutAnalysis.cutCount === 0}
+                          onClick={() => {
+                            const vid = previewVideoRef.current;
+                            if (!vid) return;
+                            setJumpCutPreviewSkip(true);
+                            vid.currentTime = jumpCutAnalysis.keepRanges[0]?.startSec ?? 0;
+                            void vid.play().catch(() => {});
+                          }}
+                          className={`h-7 px-3 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40 ${
+                            jumpCutPreviewSkip
+                              ? 'bg-[#10B981]/20 border-[#10B981]/50 text-[#6EE7B7]'
+                              : 'bg-[#0F131A] hover:bg-[#222834] border-white/[0.1] text-[#E2E8F0]'
+                          }`}
+                        >
+                          <Play className="w-3 h-3 text-[#10B981]" />
+                          {jumpCutPreviewSkip ? 'Previsualizando sin silencios' : 'Probar sin silencios'}
+                        </button>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[#E2E8F0] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={jumpCutApplyOnExport}
+                            onChange={(e) => setJumpCutApplyOnExport(e.target.checked)}
+                            className="accent-[#10B981]"
+                          />
+                          <span>Aplicar Jump-Cut al exportar</span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0E1117] flex flex-wrap items-center justify-between gap-2">
@@ -3183,7 +4101,11 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     ) : (
                       <Share2 className="w-4 h-4" />
                     )}
-                    {trimInfo.isTrimmed ? 'Compartir recorte' : 'Compartir'}
+                    {willJumpCut
+                      ? 'Compartir sin silencios'
+                      : trimInfo.isTrimmed
+                        ? 'Compartir recorte'
+                        : 'Compartir'}
                   </button>
                   <button
                     id="btn-save-gallery"
@@ -3197,7 +4119,11 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     ) : (
                       <Download className="w-4 h-4" />
                     )}
-                    {trimInfo.isTrimmed ? 'Guardar recorte en Galería' : 'Guardar en Galería'}
+                    {willJumpCut
+                      ? 'Guardar sin silencios en Galería'
+                      : trimInfo.isTrimmed
+                        ? 'Guardar recorte en Galería'
+                        : 'Guardar en Galería'}
                   </button>
                 </div>
               </div>

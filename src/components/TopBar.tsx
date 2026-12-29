@@ -73,6 +73,7 @@ interface TopBarProps {
   onOpenRemoteCameraSender?: () => void;
   onQuickImportFiles: (files: FileList) => void;
   onImportOverlayImage: (file: File) => void;
+  onImportVideoLayer?: (file: File) => void;
   mobilePanel?: 'none' | 'left' | 'right';
   onToggleMobileLeft?: () => void;
   onToggleMobileRight?: () => void;
@@ -92,6 +93,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenRemoteCameraSender,
   onQuickImportFiles,
   onImportOverlayImage,
+  onImportVideoLayer,
   mobilePanel = 'none',
   onToggleMobileLeft,
   onToggleMobileRight,
@@ -101,6 +103,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [titleDraft, setTitleDraft] = useState(store.project.name);
   const importInputRef = useRef<HTMLInputElement>(null);
   const overlayInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const hasSlides = store.project.slides.length > 0;
 
   const zoomDisplay =
@@ -164,6 +167,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) onImportOverlayImage(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f && onImportVideoLayer) onImportVideoLayer(f);
           e.target.value = '';
         }}
       />
@@ -428,6 +442,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <ImagePlus className="w-3.5 h-3.5 text-[#38BDF8]" />
                   <span>Subir PNG / Logo / Icono</span>
                 </button>
+                {onImportVideoLayer && (
+                  <button
+                    id="btn-add-broll-video"
+                    disabled={!hasSlides}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      videoInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                  >
+                    <Video className="w-3.5 h-3.5 text-[#F472B6]" />
+                    <span>Video B-roll (MP4 / WebM)</span>
+                  </button>
+                )}
               </div>
             </>
           )}

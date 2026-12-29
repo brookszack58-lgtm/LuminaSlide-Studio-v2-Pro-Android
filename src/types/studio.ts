@@ -298,7 +298,50 @@ export interface ImageOverlayLayer {
   shadowEnabled: boolean;
 }
 
-export type SlideLayer = TextLayer | ShapeLayer | ImageOverlayLayer;
+export type AnimatedBackdropId =
+  | 'none'
+  | 'aurora-gold'
+  | 'nebula-blue'
+  | 'bokeh-studio'
+  | 'editorial-waves'
+  | 'grid-horizon'
+  | 'silk-warm'
+  | 'emerald-flow'
+  | 'spotlight-dust';
+
+export interface AnimatedBackdropConfig {
+  id: AnimatedBackdropId;
+  speed: number; // 0.3..2.0
+  intensity: number; // 0..100
+}
+
+export interface VideoOverlayLayer {
+  id: string;
+  type: 'video';
+  name: string;
+  assetKey: string; // idb-video://<id>
+  posterSrc: string;
+  durationSec: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  locked: boolean;
+  visible: boolean;
+  blendMode?: BlendMode;
+  buildStep?: number;
+  shadowEnabled: boolean;
+  cornerRadius: number;
+  loop: boolean;
+  muted: boolean;
+  volume: number; // 0..1
+  playbackRate: number; // 0.5..2
+  fitMode: 'cover' | 'contain';
+}
+
+export type SlideLayer = TextLayer | ShapeLayer | ImageOverlayLayer | VideoOverlayLayer;
 
 export interface ScriptParagraph {
   id: string;
@@ -318,6 +361,7 @@ export interface Slide {
   layers: SlideLayer[];
   script: ScriptParagraph[];
   transitionOverride?: TransitionType;
+  animatedBackdrop?: AnimatedBackdropConfig;
   cameraWaypoints?: CameraWaypoint[];
   extractedPalette?: string[];
   thumbnailCache?: string;

@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileDown,
   Hand,
   Headphones,
@@ -41,8 +43,18 @@ import {
   type AudiencePollState,
   type ExternalDisplayStatus,
 } from '../services/audienceHub';
+import {
+  RTMP_PLATFORMS,
+  RTMP_QUALITY_PRESETS,
+  maskStreamKey,
+  resolveRtmpDimensions,
+  type RtmpLiveStatus,
+  type RtmpPlatformId,
+  type RtmpQualityPresetId,
+  type RtmpStreamSettings,
+} from '../services/rtmpLiveService';
 import { generateQrSvg } from '../utils/qrCode';
-import { generateNativeQrSvg } from '../utils/nativeBridge';
+import { generateNativeQrSvg, isAndroidNativeApp } from '../utils/nativeBridge';
 
 function makeQrSvg(url: string): string {
   if (!url) return '';
@@ -931,3 +943,324 @@ export const LiveHandsFreePopover: React.FC<LiveHandsFreePopoverProps> = ({
     </div>
   );
 };
+
+// ============================================================================
+// 4. Direct Live Streaming Popover (YouTube / Facebook RTMPS / Twitch / Custom)
+// ============================================================================
+
+interface LiveRtmpPopoverProps {
+  open: boolean;
+  onClose: () => void;
+  settings: RtmpStreamSettings;
+  onChangeSettings: (next: RtmpStreamSettings) => void;
+  status: RtmpLiveStatus;
+  onStartStream: () => void;
+  onStopStream: () => void;
+  validationError?: string | null;
+}
+
+function formatStreamDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+export const LiveRtmpPopover: React.FC<LiveRtmpPopoverProps> = ({
+  open,
+  onClose,
+  settings,
+  onChangeSettings,
+  status,
+  onStartStream,
+  onStopStream,
+  validationError,
+}) => {
+  const [showKey, setShowKey] = useState(false);
+  if (!open) return null;
+
+  const isAndroid = isAndroidNativeApp();
+  const isLive = status.status === 'live';
+  const isConnecting = status.status === 'connecting';
+  const isBusy = isLive || isConnecting;
+  const activePlatform = RTMP_PLATFORMS[settings.platformId];
+  const dims = resolveRtmpDimensions(settings.aspect);
+  const sentMb = status.bytesSent > 0 ? (status.bytesSent / (1024 * 1024)).toFixed(1) : '0.0';
+
+  return (
+    <div
+      id="popover-live-rtmp"
+      className="fixed top-[58px] right-2 sm:right-4 z-[65] w-[calc(100vw-16px)] sm:w-[372px] max-h-[calc(100dvh-74px)] rounded-2xl bg-[#11141A]/98 backdrop-blur-xl border border-white/[0.12] shadow-2xl flex flex-col overflow-hidden"
+    >
+      <div className="px-4 py-3 border-b border-white/[0.08] bg-[#0E1117] flex items-center justify-between">
+        <div className="flex items-center gap-2 min-w-0">
+          <Radio className={`w-4 h-4 shrink-0 ${isLive ? 'text-red-400 animate-pulse' : 'text-red-300'}`} />
+          <div className="min-w-0">
+            <h3 className="text-[12.5px] font-semibold text-white truncate">
+              Transmisión en Vivo (RTMP / RTMPS)
+            </h3>
+            <p className="text-[10px] text-[#94A3B8] truncate">
+              Directo a YouTube, Facebook Live, Twitch o servidor propio
+            </p>
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          className="w-7 h-7 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        {!isAndroid && (
+          <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3 py-2 text-[10.5px] text-amber-200 leading-snug">
+            La emisión RTMP/RTMPS directa por hardware (H.264/AAC) requiere la app APK de Android. Aquí puedes dejar preconfigurados tus datos.
+          </div>
+        )}
+
+        {/* Platform presets */}
+        <section className="space-y-1.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Plataforma
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(Object.keys(RTMP_PLATFORMS) as RtmpPlatformId[]).map((pid) => {
+              const p = RTMP_PLATFORMS[pid];
+              const active = settings.platformId === pid;
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() =>
+                    onChangeSettings({
+                      ...settings,
+                      platformId: pid,
+                      serverUrl: pid === 'custom' ? settings.serverUrl : p.defaultUrl,
+                    })
+                  }
+                  className={`h-8 px-2.5 rounded-lg text-[11px] font-medium border flex items-center justify-between transition disabled:opacity-50 ${
+                    active
+                      ? 'bg-red-500/18 border-red-400/60 text-white'
+                      : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.2]'
+                  }`}
+                >
+                  <span className="truncate">{p.label}</span>
+                  {p.secure && (
+                    <span className="text-[8.5px] font-mono text-[#34D399] ml-1 shrink-0">TLS</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[9.5px] text-[#94A3B8]">{activePlatform.hint}</p>
+        </section>
+
+        {/* URL & Masked Stream Key */}
+        <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              URL del servidor RTMP / RTMPS
+            </span>
+            <input
+              type="text"
+              disabled={isBusy}
+              value={settings.serverUrl}
+              onChange={(e) => onChangeSettings({ ...settings, serverUrl: e.target.value })}
+              placeholder="rtmps://live-api-s.facebook.com:443/rtmp/"
+              className="w-full h-8 px-2.5 rounded-lg bg-[#090B0E] border border-white/[0.1] text-[11px] font-mono text-[#E2E8F0] outline-none focus:border-red-400/60 disabled:opacity-50"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                Clave de transmisión (Stream Key)
+              </span>
+              {!showKey && settings.streamKey && (
+                <span className="text-[9px] font-mono text-[#64748B]">
+                  {maskStreamKey(settings.streamKey)}
+                </span>
+              )}
+            </div>
+            <div className="relative flex items-center">
+              <input
+                type={showKey ? 'text' : 'password'}
+                disabled={isBusy}
+                value={settings.streamKey}
+                onChange={(e) => onChangeSettings({ ...settings, streamKey: e.target.value })}
+                placeholder="Pega tu clave secreta aquí"
+                className="w-full h-8 pl-2.5 pr-9 rounded-lg bg-[#090B0E] border border-white/[0.1] text-[11px] font-mono text-[#E2E8F0] outline-none focus:border-red-400/60 disabled:opacity-50"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                className="absolute right-1.5 w-6 h-6 rounded flex items-center justify-center text-[#94A3B8] hover:text-white"
+                title={showKey ? 'Ocultar clave' : 'Mostrar clave'}
+              >
+                {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </label>
+
+          <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#CBD5E1] cursor-pointer">
+            <span>Recordar clave en este dispositivo</span>
+            <input
+              type="checkbox"
+              disabled={isBusy}
+              checked={settings.rememberKey}
+              onChange={(e) =>
+                onChangeSettings({ ...settings, rememberKey: e.target.checked })
+              }
+              className="accent-red-500"
+            />
+          </label>
+        </section>
+
+        {/* Quality, Aspect & Audio */}
+        <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+          <div className="grid grid-cols-3 gap-1">
+            {(Object.keys(RTMP_QUALITY_PRESETS) as RtmpQualityPresetId[]).map((qid) => {
+              const q = RTMP_QUALITY_PRESETS[qid];
+              const active = settings.qualityId === qid;
+              return (
+                <button
+                  key={qid}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onChangeSettings({ ...settings, qualityId: qid })}
+                  className={`py-1.5 px-1.5 rounded-lg text-[9.5px] font-semibold border transition disabled:opacity-50 ${
+                    active
+                      ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F3CF86]'
+                      : 'bg-[#090B0E] border-white/[0.08] text-[#94A3B8]'
+                  }`}
+                >
+                  {q.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg bg-[#090B0E] border border-white/[0.08] p-0.5">
+              {(['16:9', '9:16'] as const).map((asp) => (
+                <button
+                  key={asp}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onChangeSettings({ ...settings, aspect: asp })}
+                  className={`h-6 px-2.5 rounded text-[10px] font-mono font-semibold disabled:opacity-50 ${
+                    settings.aspect === asp
+                      ? 'bg-[#38BDF8]/25 text-[#7DD3FC]'
+                      : 'text-[#94A3B8]'
+                  }`}
+                >
+                  {asp}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] font-mono text-[#64748B]">
+              {dims.width}×{dims.height}
+            </span>
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={isBusy}
+                checked={settings.includeAudio}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, includeAudio: e.target.checked })
+                }
+                className="accent-[#10B981]"
+              />
+              <span>Audio AAC</span>
+            </label>
+          </div>
+        </section>
+
+        {/* Live Telemetry */}
+        <section className="rounded-xl bg-[#090B0E] border border-white/[0.08] p-3 space-y-2">
+          <div className="flex items-center justify-between text-[10.5px]">
+            <span className="font-semibold text-[#CBD5E1]">Estado de emisión</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${
+                isLive
+                  ? 'bg-red-500/20 border-red-400/55 text-red-300'
+                  : isConnecting
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                    : status.status === 'error'
+                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                      : 'bg-white/[0.05] border-white/[0.1] text-[#94A3B8]'
+              }`}
+            >
+              {isLive
+                ? 'EN VIVO'
+                : isConnecting
+                  ? 'Conectando…'
+                  : status.status === 'error'
+                    ? 'Error'
+                    : status.status === 'stopped'
+                      ? 'Detenido'
+                      : 'Listo'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5 text-center font-mono">
+            <div className="rounded-lg bg-[#181C24] border border-white/[0.06] py-1.5 px-1">
+              <div className="text-[11px] font-semibold text-[#F3CF86]">{status.bitrateKbps}</div>
+              <div className="text-[8.5px] text-[#64748B]">kbps</div>
+            </div>
+            <div className="rounded-lg bg-[#181C24] border border-white/[0.06] py-1.5 px-1">
+              <div className="text-[11px] font-semibold text-[#34D399]">{status.fps.toFixed(1)}</div>
+              <div className="text-[8.5px] text-[#64748B]">FPS</div>
+            </div>
+            <div className="rounded-lg bg-[#181C24] border border-white/[0.06] py-1.5 px-1">
+              <div className="text-[11px] font-semibold text-[#7DD3FC]">{status.droppedFrames}</div>
+              <div className="text-[8.5px] text-[#64748B]">drop</div>
+            </div>
+            <div className="rounded-lg bg-[#181C24] border border-white/[0.06] py-1.5 px-1">
+              <div className="text-[11px] font-semibold text-white">
+                {formatStreamDuration(status.elapsedSec)}
+              </div>
+              <div className="text-[8.5px] text-[#64748B]">{sentMb} MB</div>
+            </div>
+          </div>
+
+          {(validationError || status.error) && (
+            <div className="text-[10px] text-red-300 bg-red-500/12 border border-red-500/30 rounded-lg px-2.5 py-1.5 leading-snug">
+              {validationError || status.error}
+            </div>
+          )}
+        </section>
+
+        <button
+          id="btn-rtmp-toggle-live"
+          type="button"
+          onClick={isBusy ? onStopStream : onStartStream}
+          className={`w-full h-10 rounded-xl text-[12px] font-semibold inline-flex items-center justify-center gap-2 transition ${
+            isBusy
+              ? 'bg-red-600 hover:bg-red-500 text-white'
+              : 'bg-gradient-to-r from-red-600 to-rose-500 hover:from-red-500 hover:to-rose-400 text-white'
+          }`}
+        >
+          {isBusy ? (
+            <>
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>{isConnecting ? 'Cancelar conexión' : 'Detener transmisión'}</span>
+            </>
+          ) : (
+            <>
+              <Radio className="w-4 h-4" />
+              <span>Iniciar transmisión en vivo</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+};
+

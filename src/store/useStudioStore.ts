@@ -1035,6 +1035,85 @@ export function useStudioStore() {
     [updateActiveSlide]
   );
 
+  const addVideoOverlayLayer = useCallback(
+    (asset: {
+      assetKey: string;
+      name: string;
+      posterSrc: string;
+      durationSec: number;
+      width: number;
+      height: number;
+    }) => {
+      const maxW = 760;
+      const maxH = 440;
+      const scale = Math.min(
+        1,
+        maxW / Math.max(160, asset.width || 1280),
+        maxH / Math.max(90, asset.height || 720)
+      );
+      const width = Math.max(200, Math.round((asset.width || 1280) * scale));
+      const height = Math.max(120, Math.round((asset.height || 720) * scale));
+      const layer: SlideLayer = {
+        id: createId('vid'),
+        type: 'video',
+        name: asset.name || 'Clip B-roll',
+        assetKey: asset.assetKey,
+        posterSrc: asset.posterSrc,
+        durationSec: asset.durationSec,
+        x: Math.round((CANVAS_WIDTH - width) / 2),
+        y: Math.round((CANVAS_HEIGHT - height) / 2),
+        width,
+        height,
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        visible: true,
+        blendMode: 'source-over',
+        buildStep: 0,
+        shadowEnabled: true,
+        cornerRadius: 20,
+        loop: true,
+        muted: true,
+        volume: 0.7,
+        playbackRate: 1,
+        fitMode: 'cover',
+      };
+      updateActiveSlide((s) => ({ ...s, layers: [...s.layers, layer] }));
+      setSelectedLayerId(layer.id);
+      setActiveTool('select');
+    },
+    [updateActiveSlide]
+  );
+
+  const updateActiveAnimatedBackdrop = useCallback(
+    (patch: Partial<{ id: Slide['animatedBackdrop'] extends infer T ? T extends { id: infer I } ? I : string : string; speed: number; intensity: number }>) => {
+      updateActiveSlide((s) => {
+        const current = s.animatedBackdrop || { id: 'none' as const, speed: 1, intensity: 75 };
+        return {
+          ...s,
+          animatedBackdrop: {
+            ...current,
+            ...patch,
+          } as NonNullable<Slide['animatedBackdrop']>,
+        };
+      }, 'animated-backdrop');
+    },
+    [updateActiveSlide]
+  );
+
+  const applyAnimatedBackdropToAllSlides = useCallback(
+    (backdrop: Slide['animatedBackdrop']) => {
+      commitProject((prev) => ({
+        ...prev,
+        slides: prev.slides.map((s) => ({
+          ...s,
+          animatedBackdrop: backdrop ? { ...backdrop } : undefined,
+        })),
+      }));
+    },
+    [commitProject]
+  );
+
   const updateLayer = useCallback(
     (layerId: string, patch: Partial<SlideLayer>, coalesceKey?: string) => {
       updateActiveSlide(
@@ -1214,6 +1293,9 @@ export function useStudioStore() {
     addTextLayer,
     addShapeLayer,
     addImageOverlayLayer,
+    addVideoOverlayLayer,
+    updateActiveAnimatedBackdrop,
+    applyAnimatedBackdropToAllSlides,
     updateLayer,
     alignLayer,
     deleteLayer,

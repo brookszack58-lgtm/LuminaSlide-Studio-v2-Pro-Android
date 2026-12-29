@@ -20,6 +20,7 @@ import {
   Trash2,
   Type,
   Unlock,
+  Video,
   Wand2,
   X,
 } from 'lucide-react';
@@ -478,6 +479,8 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                           <Type className="w-3 h-3 text-[#D4A853] shrink-0" />
                         ) : l.type === 'image' ? (
                           <ImageIcon className="w-3 h-3 text-[#38BDF8] shrink-0" />
+                        ) : l.type === 'video' ? (
+                          <Video className="w-3 h-3 text-[#F472B6] shrink-0" />
                         ) : (
                           <Shapes className="w-3 h-3 text-[#10B981] shrink-0" />
                         )}

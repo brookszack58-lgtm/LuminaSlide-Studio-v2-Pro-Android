@@ -14,11 +14,13 @@ import { aiCameraEngine } from './aiCameraEngine';
 import { computeNoiseGateGain, liveAudioStudio } from './liveAudioStudio';
 import { injectWebmDuration } from '../utils/webmDuration';
 import {
+  jumpCutAndExportVideoNative,
   saveBlobCrossPlatform,
   saveVideoToGalleryCrossPlatform,
   shareVideoCrossPlatform,
   trimAndExportVideoNative,
 } from '../utils/nativeBridge';
+import { buildJumpCutFileName } from '../services/jumpCutEngine';
 
 export type RecordingSourceMode = 'stage' | 'screen';
 export type RecordingAudioSource = 'local' | 'remote' | 'both' | 'none';
@@ -1326,6 +1328,138 @@ export async function trimVideoBlobInBrowser(
   }
 }
 
+/**
+ * Browser fallback multi-segment splicer used outside the Android native container
+ * (Android uses lossless MediaExtractor + MediaMuxer via NativeJumpCutProcessor.kt).
+ */
+export async function spliceVideoSegmentsInBrowser(
+  blob: Blob,
+  segments: Array<{ startSec: number; endSec: number }>,
+  mimeType: string
+): Promise<Blob> {
+  const valid = segments
+    .filter((s) => Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && s.endSec > s.startSec + 0.12)
+    .sort((a, b) => a.startSec - b.startSec);
+  if (!valid.length) return blob;
+  if (valid.length === 1) {
+    return trimVideoBlobInBrowser(blob, valid[0].startSec, valid[0].endSec, mimeType);
+  }
+
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.src = url;
+  video.playsInline = true;
+  video.muted = false;
+  video.preload = 'auto';
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('No se pudo cargar el video para aplicar Jump-Cut.'));
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(2, video.videoWidth || 1280);
+    canvas.height = Math.max(2, video.videoHeight || 720);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('No se pudo inicializar el lienzo de Jump-Cut.');
+
+    const stream = canvas.captureStream(30);
+    let audioCtx: AudioContext | null = null;
+    try {
+      if (typeof AudioContext !== 'undefined') {
+        audioCtx = new AudioContext();
+        const src = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        src.connect(dest);
+        dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      }
+    } catch {
+      audioCtx = null;
+    }
+
+    const chosenMime =
+      pickSupportedMime(stream.getAudioTracks().length > 0, true) || mimeType || 'video/webm';
+    const recorder = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime } : undefined);
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const done = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        const finalType = recorder.mimeType || chosenMime || blob.type;
+        resolve(new Blob(chunks, { type: finalType }));
+      };
+    });
+
+    let recordingActive = false;
+    const drawTimer = window.setInterval(() => {
+      if (recordingActive && video.readyState >= 2) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      }
+    }, 33);
+
+    recorder.start(200);
+
+    for (const seg of valid) {
+      video.pause();
+      if (recorder.state === 'recording') {
+        try {
+          recorder.pause();
+        } catch {
+          // ignore
+        }
+      }
+      recordingActive = false;
+
+      video.currentTime = Math.max(0, seg.startSec);
+      await new Promise<void>((resolve) => {
+        const onSeek = () => {
+          video.removeEventListener('seeked', onSeek);
+          resolve();
+        };
+        video.addEventListener('seeked', onSeek);
+      });
+
+      if (recorder.state === 'paused') {
+        try {
+          recorder.resume();
+        } catch {
+          // ignore
+        }
+      }
+      recordingActive = true;
+      await video.play().catch(() => {});
+
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          if (video.currentTime >= seg.endSec || video.ended) {
+            resolve();
+            return;
+          }
+          window.setTimeout(check, 45);
+        };
+        check();
+      });
+    }
+
+    recordingActive = false;
+    window.clearInterval(drawTimer);
+    video.pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+    const outBlob = await done;
+    if (audioCtx && audioCtx.state !== 'closed') {
+      await audioCtx.close().catch(() => {});
+    }
+    stream.getTracks().forEach((t) => t.stop());
+    return outBlob.size > 0 ? outBlob : blob;
+  } finally {
+    video.src = '';
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function exportCompletedRecording(
   recording: CompletedRecording,
   options: {
@@ -1333,6 +1467,7 @@ export async function exportCompletedRecording(
     startSec?: number;
     endSec?: number;
     durationSec?: number;
+    jumpCutSegments?: Array<{ startSec: number; endSec: number }>;
   }
 ): Promise<{ message: string; trimmed: boolean }> {
   const durationSec =
@@ -1346,6 +1481,48 @@ export async function exportCompletedRecording(
     options.endSec ?? durationSec,
     durationSec
   );
+
+  // Jump-Cut multi-segment export takes priority when enabled
+  if (options.jumpCutSegments && options.jumpCutSegments.length > 0) {
+    const clipped = options.jumpCutSegments
+      .map((seg) => ({
+        startSec: Math.max(clamped.startSec, seg.startSec),
+        endSec: Math.min(clamped.endSec, seg.endSec),
+      }))
+      .filter((seg) => seg.endSec - seg.startSec >= 0.15);
+
+    if (clipped.length > 0) {
+      const nativeRes = await jumpCutAndExportVideoNative(
+        recording.blob,
+        recording.fileName,
+        clipped,
+        options.destination,
+        options.destination === 'share-only'
+      );
+      if (nativeRes) {
+        if (!nativeRes.ok) {
+          throw new Error(nativeRes.message || 'No se pudo aplicar Jump-Cut.');
+        }
+        return { message: nativeRes.message, trimmed: true };
+      }
+
+      const cutBlob = await spliceVideoSegmentsInBrowser(
+        recording.blob,
+        clipped,
+        recording.mimeType
+      );
+      const cutName = buildJumpCutFileName(recording.fileName);
+      if (options.destination === 'share-only') {
+        await shareVideoCrossPlatform(cutBlob, cutName);
+        return {
+          message: `Video sin silencios listo para compartir (${cutName})`,
+          trimmed: true,
+        };
+      }
+      await saveVideoToGalleryCrossPlatform(cutBlob, cutName);
+      return { message: `Jump-Cut guardado (${cutName})`, trimmed: true };
+    }
+  }
 
   if (clamped.isTrimmed) {
     const nativeRes = await trimAndExportVideoNative(

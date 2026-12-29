@@ -10,6 +10,7 @@ import {
   applySmartPatchBrush,
   applySmartPatchRect,
 } from './inpainting';
+import { drawAnimatedBackdrop } from './animatedBackdrops';
 
 export const STYLE_PRESETS: StylePreset[] = [
   {
@@ -351,6 +352,13 @@ export async function renderBaseAndRetouchCanvas(
   ctx.fillStyle = slide.backgroundColor || '#0E1117';
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
+  const hasAnimatedBackdrop = Boolean(
+    slide.animatedBackdrop && slide.animatedBackdrop.id !== 'none' && slide.animatedBackdrop.intensity > 0
+  );
+  if (hasAnimatedBackdrop) {
+    drawAnimatedBackdrop(ctx, CANVAS_WIDTH, CANVAS_HEIGHT, slide.animatedBackdrop, 2.4, true);
+  }
+
   if (slide.baseImageSrc) {
     try {
       const img = await loadImageCached(slide.baseImageSrc);
@@ -369,9 +377,12 @@ export async function renderBaseAndRetouchCanvas(
       const dx = (CANVAS_WIDTH - dw) / 2 + (panX || 0);
       const dy = (CANVAS_HEIGHT - dh) / 2 + (panY || 0);
 
+      ctx.save();
+      if (hasAnimatedBackdrop) ctx.globalAlpha = 0.72;
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, dx, dy, dw, dh);
+      ctx.restore();
     } catch {
       // If image failed to decode, keep solid background
     }

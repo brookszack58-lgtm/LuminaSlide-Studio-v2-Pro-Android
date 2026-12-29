@@ -52,8 +52,10 @@ import {
   type TextLayer,
   type TextRole,
   type TransitionType,
+  type VideoOverlayLayer,
 } from '../types/studio';
 import { STYLE_PRESETS, renderBaseAndRetouchCanvas } from '../services/imagePipeline';
+import { ANIMATED_BACKDROPS } from '../services/animatedBackdrops';
 import { runOptionalAIInpaint } from '../services/inpainting';
 import { getTransitionConfig } from '../utils/transitions';
 
@@ -1323,6 +1325,76 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <CheckCheck className="w-3.5 h-3.5 text-[#10B981]" />
             <span>Aplicar estilo a toda la presentación</span>
           </button>
+        </section>
+
+        {/* Animated Looping Backdrops (8 procedural themes) */}
+        <section className="space-y-2 pt-2 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+              <Video className="w-3 h-3 text-[#F472B6]" />
+              <span>Fondos Animados en Bucle</span>
+            </div>
+            <span className="text-[9.5px] font-mono text-[#F472B6] bg-[#F472B6]/12 border border-[#F472B6]/30 px-1.5 py-0.5 rounded-full">
+              {ANIMATED_BACKDROPS.length - 1}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {ANIMATED_BACKDROPS.map((bg) => {
+              const active = (slide.animatedBackdrop?.id || 'none') === bg.id;
+              return (
+                <button
+                  key={bg.id}
+                  onClick={() => store.updateActiveAnimatedBackdrop({ id: bg.id })}
+                  className={`p-1.5 rounded-lg text-left border transition ${
+                    active
+                      ? 'bg-[#1D222B] border-[#F472B6] ring-1 ring-[#F472B6]/30'
+                      : 'bg-[#181C24] border-white/[0.06] hover:border-white/[0.18]'
+                  }`}
+                >
+                  <div
+                    className="h-3.5 w-full rounded mb-1"
+                    style={{ background: bg.swatch }}
+                  />
+                  <div className="text-[10px] font-medium text-[#F1F5F9] leading-tight truncate">
+                    {bg.name}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {slide.animatedBackdrop && slide.animatedBackdrop.id !== 'none' && (
+            <div className="space-y-2 pt-1">
+              <SliderRow
+                label="Velocidad"
+                value={slide.animatedBackdrop.speed}
+                min={0.3}
+                max={2}
+                step={0.1}
+                unit="x"
+                onChange={(v) => store.updateActiveAnimatedBackdrop({ speed: v })}
+              />
+              <SliderRow
+                label="Intensidad"
+                value={slide.animatedBackdrop.intensity}
+                min={10}
+                max={100}
+                unit="%"
+                onChange={(v) => store.updateActiveAnimatedBackdrop({ intensity: v })}
+              />
+              <button
+                onClick={() => {
+                  store.applyAnimatedBackdropToAllSlides(slide.animatedBackdrop);
+                  onNotify(
+                    `Fondo animado aplicado a las ${store.project.slides.length} láminas`,
+                    'success'
+                  );
+                }}
+                className="studio-btn w-full h-7 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.1] text-[10.5px] font-medium text-[#E2E8F0]"
+              >
+                Aplicar fondo animado a todas
+              </button>
+            </div>
+          )}
         </section>
 
         {/* 2.5D Virtual Camera Waypoints */}

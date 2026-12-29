@@ -39,9 +39,13 @@ class LuminaNativeBridge(
 
     private val transfers = ConcurrentHashMap<String, PendingTransfer>()
     private val lanExecutor = Executors.newCachedThreadPool()
+    private val rtmpLiveStreamer = RtmpLiveStreamer { eventJson ->
+        emitRtmpEvent(eventJson)
+    }
 
     fun release() {
         setHandsFreeKeys(false)
+        rtmpLiveStreamer.release()
         externalStageController.release()
         wifiSignalingServer.stop()
         lanExecutor.shutdownNow()
@@ -262,12 +266,84 @@ class LuminaNativeBridge(
         }
     }
 
-    private fun withTrimSuffix(fileName: String): String {
+    @JavascriptInterface
+    fun jumpCutAndFinishTransferAsync(
+        reqId: String,
+        transferId: String,
+        segmentsJson: String,
+        destination: String,
+        shareSheet: Boolean,
+    ) {
+        val transfer = transfers.remove(transferId)
+        if (transfer == null) {
+            emitTrimEvent(reqId, false, "No se encontró el archivo temporal de video.", 0L)
+            return
+        }
+        lanExecutor.execute {
+            try {
+                transfer.out.flush()
+                transfer.out.close()
+
+                val arr = org.json.JSONArray(segmentsJson)
+                val segments = ArrayList<NativeJumpCutProcessor.SegmentRangeMs>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val startMs = obj.optLong("startMs", -1L)
+                    val endMs = obj.optLong("endMs", -1L)
+                    if (startMs >= 0L && endMs > startMs + 150L) {
+                        segments.add(NativeJumpCutProcessor.SegmentRangeMs(startMs, endMs))
+                    }
+                }
+
+                val cutName = withSuffix(transfer.fileName, "_JumpCut")
+                val cutFile = File(transfer.file.parentFile, "jc_${System.currentTimeMillis()}_$cutName")
+                val okCut = NativeJumpCutProcessor.splice(
+                    inputFile = transfer.file,
+                    outputFile = cutFile,
+                    segmentsMs = segments,
+                    mimeType = transfer.mimeType
+                )
+
+                val finalFile = if (okCut && cutFile.exists() && cutFile.length() > 0L) {
+                    cutFile
+                } else {
+                    transfer.file
+                }
+                val finalName = if (finalFile == cutFile) cutName else transfer.fileName
+
+                commitSavedFile(finalFile, finalName, transfer.mimeType, destination, shareSheet)
+                val msg = if (finalFile == cutFile) {
+                    if (destination == "share-only") {
+                        "Video sin silencios listo para compartir (${segments.size} tramos)"
+                    } else {
+                        "Jump-Cut guardado en Galería · Movies/LuminaSlide/$finalName"
+                    }
+                } else {
+                    if (destination == "share-only") {
+                        "No se pudo unir sin recodificar; compartiendo video original"
+                    } else {
+                        "No se pudo unir sin recodificar; video original guardado"
+                    }
+                }
+                emitTrimEvent(reqId, true, msg, finalFile.length())
+            } catch (t: Throwable) {
+                try {
+                    transfer.out.close()
+                } catch (_: Throwable) {
+                }
+                emitTrimEvent(reqId, false, t.localizedMessage ?: "Error al aplicar Jump-Cut.", 0L)
+            }
+        }
+    }
+
+    private fun withTrimSuffix(fileName: String): String = withSuffix(fileName, "_Recorte")
+
+    private fun withSuffix(fileName: String, suffix: String): String {
         val dot = fileName.lastIndexOf('.')
         return if (dot > 0) {
-            "${fileName.substring(0, dot)}_Recorte${fileName.substring(dot)}"
+            "${fileName.substring(0, dot)}$suffix${fileName.substring(dot)}"
         } else {
-            "${fileName}_Recorte"
+            "$fileName$suffix"
         }
     }
 
@@ -553,6 +629,58 @@ class LuminaNativeBridge(
                 WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
             activity.window.attributes = lp
+        }
+    }
+
+    // ---------- Direct RTMP / RTMPS Live Streaming ----------
+
+    @JavascriptInterface
+    fun startRtmpStream(
+        url: String,
+        streamKey: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateKbps: Int,
+        audioBitrateKbps: Int,
+        platform: String,
+    ): String {
+        return rtmpLiveStreamer.start(
+            url = url,
+            key = streamKey,
+            width = width,
+            height = height,
+            fps = fps,
+            bitrateKbps = bitrateKbps,
+            audioBitrateKbps = audioBitrateKbps,
+            platform = platform,
+        ).toString()
+    }
+
+    @JavascriptInterface
+    fun stopRtmpStream() {
+        rtmpLiveStreamer.stop()
+    }
+
+    @JavascriptInterface
+    fun pushRtmpVideoFrame(base64Jpeg: String) {
+        rtmpLiveStreamer.pushVideoFrameBase64(base64Jpeg)
+    }
+
+    @JavascriptInterface
+    fun pushRtmpAudioPcm(base64Pcm16: String) {
+        rtmpLiveStreamer.pushAudioPcmBase64(base64Pcm16)
+    }
+
+    @JavascriptInterface
+    fun getRtmpStreamStatus(): String {
+        return rtmpLiveStreamer.getStatusJson()
+    }
+
+    private fun emitRtmpEvent(eventObj: JSONObject) {
+        val js = "window.__luminaRtmpEvent && window.__luminaRtmpEvent($eventObj);"
+        activity.runOnUiThread {
+            webView.evaluateJavascript(js, null)
         }
     }
 

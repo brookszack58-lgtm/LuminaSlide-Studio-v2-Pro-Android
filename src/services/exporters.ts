@@ -12,6 +12,7 @@ import {
   type TextLayer,
 } from '../types/studio';
 import { loadImageCached, renderBackgroundPlateCanvas } from './imagePipeline';
+import { drawAnimatedBackdrop } from './animatedBackdrops';
 import { saveBlobCrossPlatform } from '../utils/nativeBridge';
 import { getShapePolygonPoints, isPolygonShape } from '../utils/shapeGeometry';
 
@@ -188,14 +189,44 @@ function drawShapeLayerToCtx(ctx: CanvasRenderingContext2D, layer: ShapeLayer) {
   ctx.restore();
 }
 
+function drawCoverContainImage(
+  ctx: CanvasRenderingContext2D,
+  src: HTMLImageElement | HTMLVideoElement,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  fitMode: 'cover' | 'contain'
+) {
+  if (srcW <= 0 || srcH <= 0) return;
+  if (fitMode === 'contain') {
+    const scale = Math.min(dstW / srcW, dstH / srcH);
+    const dw = srcW * scale;
+    const dh = srcH * scale;
+    ctx.drawImage(src, (dstW - dw) / 2, (dstH - dh) / 2, dw, dh);
+    return;
+  }
+  const scale = Math.max(dstW / srcW, dstH / srcH);
+  const sw = dstW / scale;
+  const sh = dstH / scale;
+  const sx = (srcW - sw) / 2;
+  const sy = (srcH - sh) / 2;
+  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, dstW, dstH);
+}
+
 /**
- * Full 1920x1080 composite supporting blend modes and progressive buildStep filtering.
+ * Full 1920x1080 composite supporting blend modes, progressive buildStep filtering,
+ * animated backdrops, and B-roll video overlay layers (poster fallback for static exports).
  */
 export async function renderFullSlideToCanvas(
   slide: Slide,
   preRenderedPlate?: HTMLCanvasElement,
   scale = 1,
-  maxBuildStep?: number
+  maxBuildStep?: number,
+  options?: {
+    liveVideoElements?: Map<string, HTMLVideoElement>;
+    backdropTimeSec?: number;
+  }
 ): Promise<HTMLCanvasElement> {
   const plate = preRenderedPlate || (await renderBackgroundPlateCanvas(slide));
   const full = document.createElement('canvas');
@@ -203,7 +234,21 @@ export async function renderFullSlideToCanvas(
   full.height = CANVAS_HEIGHT;
   const ctx = full.getContext('2d')!;
 
-  ctx.drawImage(plate, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  if (
+    options?.backdropTimeSec !== undefined &&
+    slide.animatedBackdrop &&
+    slide.animatedBackdrop.id !== 'none'
+  ) {
+    drawAnimatedBackdrop(ctx, CANVAS_WIDTH, CANVAS_HEIGHT, slide.animatedBackdrop, options.backdropTimeSec, true);
+    if (slide.baseImageSrc) {
+      ctx.save();
+      ctx.globalAlpha = 0.72;
+      ctx.drawImage(plate, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.restore();
+    }
+  } else {
+    ctx.drawImage(plate, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
 
   for (const layer of slide.layers) {
     if (!layer.visible) continue;
@@ -229,6 +274,57 @@ export async function renderFullSlideToCanvas(
       } catch {
         // Skip broken overlay image
       }
+    } else if (layer.type === 'video') {
+      const liveVid = options?.liveVideoElements?.get(layer.id);
+      ctx.save();
+      ctx.globalAlpha = layer.opacity;
+      ctx.globalCompositeOperation = (layer.blendMode || 'source-over') as GlobalCompositeOperation;
+      ctx.translate(layer.x, layer.y);
+      ctx.rotate((layer.rotation * Math.PI) / 180);
+      if (layer.shadowEnabled) {
+        ctx.shadowColor = 'rgba(0,0,0,0.55)';
+        ctx.shadowBlur = 24;
+        ctx.shadowOffsetY = 10;
+      }
+      const radius = Math.max(0, layer.cornerRadius || 0);
+      if (radius > 0) {
+        drawRoundedRectPath(ctx, 0, 0, layer.width, layer.height, radius);
+        ctx.fillStyle = '#090D16';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.clip();
+      } else {
+        ctx.fillStyle = '#090D16';
+        ctx.fillRect(0, 0, layer.width, layer.height);
+        ctx.shadowColor = 'transparent';
+      }
+      if (liveVid && liveVid.readyState >= 2) {
+        drawCoverContainImage(
+          ctx,
+          liveVid,
+          liveVid.videoWidth || layer.width,
+          liveVid.videoHeight || layer.height,
+          layer.width,
+          layer.height,
+          layer.fitMode || 'cover'
+        );
+      } else if (layer.posterSrc) {
+        try {
+          const posterImg = await loadImageCached(layer.posterSrc);
+          drawCoverContainImage(
+            ctx,
+            posterImg,
+            posterImg.naturalWidth || layer.width,
+            posterImg.naturalHeight || layer.height,
+            layer.width,
+            layer.height,
+            layer.fitMode || 'cover'
+          );
+        } catch {
+          // keep dark frame
+        }
+      }
+      ctx.restore();
     } else if (layer.type === 'text') {
       drawTextLayerToCtx(ctx, layer);
     }
@@ -357,6 +453,16 @@ export async function exportToEditablePptx(
       } else if (layer.type === 'image') {
         pptSlide.addImage({
           data: layer.src,
+          x: pxToIn(layer.x),
+          y: pxToIn(layer.y),
+          w: Math.max(0.1, pxToIn(layer.width)),
+          h: Math.max(0.1, pxToIn(layer.height)),
+          rotate: layer.rotation || 0,
+          transparency: Math.round((1 - layer.opacity) * 100),
+        });
+      } else if (layer.type === 'video' && layer.posterSrc) {
+        pptSlide.addImage({
+          data: layer.posterSrc,
           x: pxToIn(layer.x),
           y: pxToIn(layer.y),
           w: Math.max(0.1, pxToIn(layer.width)),

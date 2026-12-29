@@ -19,6 +19,7 @@ import {
 import { RemoteCameraSenderView } from './components/RemoteCameraSenderView';
 import { importAnyFiles } from './services/importers';
 import { importProjectFile } from './services/storage';
+import { saveVideoFileToStore } from './services/videoAssetStore';
 
 interface ToastState {
   msg: string;
@@ -217,6 +218,24 @@ function StudioWorkspace() {
     reader.readAsDataURL(file);
   };
 
+  const handleImportVideoLayer = async (file: File) => {
+    if (!store.activeSlide) {
+      notify('Primero selecciona o crea una lámina', 'info');
+      return;
+    }
+    try {
+      notify('Importando clip B-roll...', 'info');
+      const asset = await saveVideoFileToStore(file);
+      store.addVideoOverlayLayer(asset);
+      notify(`B-roll añadido: ${asset.name}`, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'No se pudo importar el video B-roll.',
+        'error'
+      );
+    }
+  };
+
   return (
     <div
       className="h-[100dvh] w-full flex flex-col bg-[#090B0E] text-[#F1F5F9] overflow-hidden relative"
@@ -259,6 +278,7 @@ function StudioWorkspace() {
         onOpenRemoteCameraSender={() => setRemoteSenderOpen(true)}
         onQuickImportFiles={handleQuickImportFiles}
         onImportOverlayImage={handleImportOverlayImage}
+        onImportVideoLayer={handleImportVideoLayer}
         mobilePanel={mobilePanel}
         onToggleMobileLeft={() =>
           setMobilePanel((p) => (p === 'left' ? 'none' : 'left'))
