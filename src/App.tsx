@@ -15,6 +15,7 @@ import {
   AudienceProjectorView,
   LivePresentationModal,
 } from './components/LivePresentationModal';
+import { RemoteCameraSenderView } from './components/RemoteCameraSenderView';
 import { importAnyFiles } from './services/importers';
 import { importProjectFile } from './services/storage';
 
@@ -30,8 +31,17 @@ export default function App() {
     return params.get('audience') === '1';
   }, []);
 
+  const remoteCamRoom = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('remotecam') || '';
+  }, []);
+
   if (isAudienceWindow) {
     return <AudienceProjectorView />;
+  }
+
+  if (remoteCamRoom) {
+    return <RemoteCameraSenderView initialRoom={remoteCamRoom} />;
   }
 
   return <StudioWorkspace />;
@@ -47,6 +57,7 @@ function StudioWorkspace() {
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
   const [coachModalOpen, setCoachModalOpen] = useState(false);
   const [snapshotsModalOpen, setSnapshotsModalOpen] = useState(false);
+  const [remoteSenderOpen, setRemoteSenderOpen] = useState(false);
   const [globalDragOver, setGlobalDragOver] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [mobilePanel, setMobilePanel] = useState<'none' | 'left' | 'right'>('none');
@@ -240,6 +251,7 @@ function StudioWorkspace() {
           if (store.project.slides.length > 0) setCoachModalOpen(true);
         }}
         onOpenSnapshots={() => setSnapshotsModalOpen(true)}
+        onOpenRemoteCameraSender={() => setRemoteSenderOpen(true)}
         onQuickImportFiles={handleQuickImportFiles}
         onImportOverlayImage={handleImportOverlayImage}
         mobilePanel={mobilePanel}
@@ -403,6 +415,10 @@ function StudioWorkspace() {
           }
           onClose={() => setLiveModalOpen(false)}
         />
+      )}
+
+      {remoteSenderOpen && (
+        <RemoteCameraSenderView onClose={() => setRemoteSenderOpen(false)} />
       )}
 
       {toast && (

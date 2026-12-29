@@ -68,7 +68,14 @@ import {
   syncNativeBeautyConfig,
   syncNativeCameraRect,
 } from '../utils/nativeBridge';
-import { CameraBeautyPopover } from './CameraBeautyPopover';
+import {
+  startRemoteCameraHost,
+  type RemoteCameraHostHandle,
+} from '../services/remoteCameraRtc';
+import {
+  CameraBeautyPopover,
+  type RemoteCameraHostUiState,
+} from './CameraBeautyPopover';
 
 const CHANNEL_NAME = 'luminaslide-live-sync';
 
@@ -631,10 +638,18 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [cameraLoading, setCameraLoading] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [nativeCameraActive, setNativeCameraActive] = useState(false);
+  const [cameraSource, setCameraSource] = useState<'local' | 'remote'>('local');
+  const [remoteCamState, setRemoteCamState] = useState<RemoteCameraHostUiState>({
+    status: 'idle',
+    qrPayload: '',
+    qrSvg: '',
+  });
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteHostRef = useRef<RemoteCameraHostHandle | null>(null);
   const shouldUseNativeCamera =
     isNativeCameraAvailable() &&
+    cameraSource === 'local' &&
     facecamConfig.cameraEnginePreference === 'native' &&
     facecamConfig.virtualBg.mode === 'none' &&
     !recording;
@@ -840,8 +855,15 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     [slide, activeTransition, activeWaypoint, navDirection]
   );
 
-  // Stop webcam & native CameraX helper
+  const stopRemoteCameraSession = useCallback(() => {
+    remoteHostRef.current?.stop();
+    remoteHostRef.current = null;
+    setRemoteCamState({ status: 'idle', qrPayload: '', qrSvg: '' });
+  }, []);
+
+  // Stop webcam, native CameraX & remote WebRTC session helper
   const stopCamera = useCallback(() => {
+    stopRemoteCameraSession();
     cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
     cameraStreamRef.current = null;
     if (cameraVideoRef.current) {
@@ -853,7 +875,91 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     setNativeKeepScreenOn(false);
     setCameraActive(false);
     setFacecamConfig((prev) => ({ ...prev, enabled: false }));
-  }, []);
+  }, [stopRemoteCameraSession]);
+
+  const startRemoteCameraSession = useCallback(async () => {
+    stopCamera();
+    setCameraError(null);
+    setCameraLoading(true);
+    try {
+      const handle = await startRemoteCameraHost({
+        onStream: (stream) => {
+          cameraStreamRef.current = stream;
+          const vid = cameraVideoRef.current;
+          if (vid) {
+            vid.srcObject = stream;
+            void vid.play().catch(() => {});
+          }
+          setNativeCameraActive(false);
+          setCameraActive(true);
+          setFacecamConfig((prev) => ({ ...prev, enabled: true }));
+          setNativeKeepScreenOn(true);
+          setRemoteCamState((prev) => ({ ...prev, status: 'connected', error: undefined }));
+          showNotice('Cámara remota del teléfono conectada (Wi-Fi HD)', 'info');
+        },
+        onStatusChange: (status, msg) => {
+          if (status === 'disconnected' || status === 'error') {
+            setRemoteCamState((prev) => ({
+              ...prev,
+              status: status === 'error' ? 'error' : 'idle',
+              error: msg,
+            }));
+            if (status === 'disconnected') {
+              setCameraActive(false);
+              setFacecamConfig((prev) => ({ ...prev, enabled: false }));
+            }
+          }
+        },
+      });
+      remoteHostRef.current = handle;
+      setRemoteCamState({
+        status: 'waiting',
+        qrPayload: handle.info.qrPayload,
+        qrSvg: handle.info.qrSvg,
+        ip: handle.info.ip,
+        port: handle.info.port,
+        pin: handle.info.pin,
+        room: handle.info.room,
+        mode: handle.info.mode,
+        manualOffer: handle.info.manualOffer,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo iniciar la señalización Wi-Fi.';
+      setRemoteCamState({ status: 'error', qrPayload: '', qrSvg: '', error: msg });
+      setCameraError(msg);
+      showNotice(msg, 'error');
+    } finally {
+      setCameraLoading(false);
+    }
+  }, [showNotice, stopCamera]);
+
+  const handleChangeCameraSource = useCallback(
+    (src: 'local' | 'remote') => {
+      if (src === cameraSource) return;
+      stopCamera();
+      setCameraError(null);
+      setCameraSource(src);
+      if (src === 'remote') {
+        void startRemoteCameraSession();
+      }
+    },
+    [cameraSource, startRemoteCameraSession, stopCamera]
+  );
+
+  const handleApplyManualRemoteAnswer = useCallback(
+    async (code: string) => {
+      try {
+        await remoteHostRef.current?.applyManualAnswerCode(code);
+      } catch {
+        setRemoteCamState((prev) => ({
+          ...prev,
+          error: 'Código Answer inválido. Verifica que esté copiado completo.',
+        }));
+      }
+    },
+    []
+  );
 
   const openWebRtcCamera = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1097,6 +1203,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       if (activeRecRef.current) {
         activeRecRef.current.stop().catch(() => {});
       }
+      remoteHostRef.current?.stop();
+      remoteHostRef.current = null;
       cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
       hideNativeCameraRect();
       stopNativeCamera();
@@ -1218,12 +1326,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       ref={rootRef}
       className="fixed inset-0 h-[100dvh] z-50 bg-[#07090D] flex flex-col select-none"
     >
-      {/* Hidden webcam video feed used by Facecam PiP & 30fps Recording Compositor */}
+      {/* Offscreen webcam / remote WebRTC video feed (avoid display:none so Android Chromium keeps decoding at 30fps) */}
       <video
         ref={cameraVideoRef}
+        autoPlay
         muted
         playsInline
-        className="hidden"
+        className="fixed -left-[9999px] top-0 w-[2px] h-[2px] opacity-0 pointer-events-none"
         aria-hidden="true"
       />
 
@@ -1786,6 +1895,12 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         cameraVideoEl={cameraVideoRef.current}
         onToggleCamera={toggleCamera}
         onStartStopRecording={toggleRecording}
+        cameraSource={cameraSource}
+        onChangeCameraSource={handleChangeCameraSource}
+        remoteCamState={remoteCamState}
+        onStartRemoteCamera={startRemoteCameraSession}
+        onStopRemoteCamera={stopCamera}
+        onApplyManualRemoteAnswer={handleApplyManualRemoteAnswer}
       />
 
       {/* Post-Recording Verification & Download Modal */}

@@ -13,8 +13,8 @@ android {
         applicationId = "com.luminaslide.studio.pro"
         minSdk = 24
         targetSdk = 35
-        versionCode = 200
-        versionName = "2.0.0"
+        versionCode = 210
+        versionName = "2.1.0"
     }
 
     signingConfigs {
@@ -72,4 +72,5 @@ dependencies {
     implementation("androidx.camera:camera-core:1.3.4")
     implementation("androidx.camera:camera-camera2:1.3.4")
     implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("com.google.zxing:core:3.5.3")
 }

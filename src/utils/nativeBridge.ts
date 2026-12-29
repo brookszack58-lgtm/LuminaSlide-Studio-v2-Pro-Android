@@ -15,6 +15,14 @@ export interface NativeCameraRect {
   drawBorder: boolean;
 }
 
+export interface WifiSignalingHostInfo {
+  ok: boolean;
+  ip: string;
+  port: number;
+  pin: string;
+  error?: string;
+}
+
 export interface LuminaNativeBridgeApi {
   isAndroidApp(): boolean;
   isNativeCameraSupported(): boolean;
@@ -35,12 +43,32 @@ export interface LuminaNativeBridgeApi {
   beginFileSave(fileName: string, mimeType: string): string;
   appendFileChunk(transferId: string, base64Chunk: string): boolean;
   finishFileSave(transferId: string, shareSheet: boolean): string;
+  startWifiSignalingHost(): string;
+  stopWifiSignalingHost(): void;
+  setWifiSignalingOffer(sdp: string): void;
+  pollWifiSignalingAnswer(): string;
+  lanSignalRequestAsync(
+    reqId: string,
+    method: string,
+    ip: string,
+    port: number,
+    path: string,
+    body: string
+  ): void;
+  generateQrSvg(text: string): string;
+  decodeQrFromJpegBase64(b64: string): string;
 }
 
 declare global {
   interface Window {
     LuminaNativeBridge?: LuminaNativeBridgeApi;
     __luminaNativeCameraEvent?: (ev: NativeCameraEvent) => void;
+    __luminaLanHttpCallback?: (
+      reqId: string,
+      ok: boolean,
+      status: number,
+      body: string
+    ) => void;
   }
 }
 
@@ -180,6 +208,135 @@ export function setNativeKeepScreenOn(enabled: boolean): void {
     getBridge()?.setKeepScreenOn(Boolean(enabled));
   } catch {
     // ignore
+  }
+}
+
+// ---------- Local Wi-Fi Signaling & Native ZXing QR Bridge ----------
+
+export function startWifiSignalingHost(): WifiSignalingHostInfo | null {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.startWifiSignalingHost !== 'function') return null;
+  try {
+    const raw = bridge.startWifiSignalingHost();
+    const parsed = JSON.parse(raw) as Partial<WifiSignalingHostInfo>;
+    return {
+      ok: Boolean(parsed.ok),
+      ip: typeof parsed.ip === 'string' ? parsed.ip : '',
+      port: typeof parsed.port === 'number' ? parsed.port : 18765,
+      pin: typeof parsed.pin === 'string' ? parsed.pin : '',
+      error: typeof parsed.error === 'string' ? parsed.error : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function stopWifiSignalingHost(): void {
+  try {
+    getBridge()?.stopWifiSignalingHost?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function setWifiSignalingOffer(sdp: string): void {
+  try {
+    getBridge()?.setWifiSignalingOffer?.(sdp);
+  } catch {
+    // ignore
+  }
+}
+
+export function pollWifiSignalingAnswer(): string {
+  try {
+    return getBridge()?.pollWifiSignalingAnswer?.() || '';
+  } catch {
+    return '';
+  }
+}
+
+const pendingLanRequests = new Map<
+  string,
+  (res: { ok: boolean; status: number; body: string }) => void
+>();
+let lanReqCounter = 0;
+
+function ensureLanCallbackInstalled() {
+  if (typeof window === 'undefined') return;
+  if (!window.__luminaLanHttpCallback) {
+    window.__luminaLanHttpCallback = (reqId, ok, status, body) => {
+      const cb = pendingLanRequests.get(reqId);
+      if (cb) {
+        pendingLanRequests.delete(reqId);
+        cb({ ok: Boolean(ok), status: Number(status) || 0, body: String(body || '') });
+      }
+    };
+  }
+}
+
+export function lanSignalRequest(
+  method: 'GET' | 'POST',
+  ip: string,
+  port: number,
+  path: string,
+  body = ''
+): Promise<{ ok: boolean; status: number; body: string }> {
+  const bridge = getBridge();
+  if (bridge && typeof bridge.lanSignalRequestAsync === 'function') {
+    ensureLanCallbackInstalled();
+    return new Promise((resolve) => {
+      const reqId = `lan_${Date.now()}_${++lanReqCounter}`;
+      const timer = window.setTimeout(() => {
+        if (pendingLanRequests.delete(reqId)) {
+          resolve({ ok: false, status: 0, body: 'Tiempo de espera agotado en la red Wi-Fi.' });
+        }
+      }, 8000);
+      pendingLanRequests.set(reqId, (res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      });
+      try {
+        bridge.lanSignalRequestAsync(reqId, method, ip, port, path, body);
+      } catch {
+        window.clearTimeout(timer);
+        pendingLanRequests.delete(reqId);
+        resolve({ ok: false, status: 0, body: 'Error al invocar red local en Android.' });
+      }
+    });
+  }
+
+  // Fallback for standard browsers on same LAN when served locally
+  return fetch(`http://${ip}:${port}${path}`, {
+    method,
+    headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+    body: method === 'POST' ? body : undefined,
+  })
+    .then(async (res) => ({
+      ok: res.ok,
+      status: res.status,
+      body: await res.text(),
+    }))
+    .catch((err) => ({
+      ok: false,
+      status: 0,
+      body: err instanceof Error ? err.message : 'No se pudo conectar por Wi-Fi.',
+    }));
+}
+
+export function generateNativeQrSvg(text: string): string | null {
+  try {
+    const svg = getBridge()?.generateQrSvg?.(text);
+    return svg && svg.startsWith('<svg') ? svg : null;
+  } catch {
+    return null;
+  }
+}
+
+export function decodeNativeQrFromJpegBase64(b64: string): string {
+  try {
+    return getBridge()?.decodeQrFromJpegBase64?.(b64) || '';
+  } catch {
+    return '';
   }
 }
 

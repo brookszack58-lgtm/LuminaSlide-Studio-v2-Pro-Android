@@ -11,6 +11,9 @@ import {
   MicOff,
   Monitor,
   Presentation,
+  QrCode,
+  RefreshCw,
+  Smartphone,
   Sparkles,
   Upload,
   UserRound,
@@ -43,6 +46,19 @@ import type { RecordingSourceMode } from '../services/videoRecorder';
 
 type StudioTab = 'record' | 'beauty' | 'background';
 
+export interface RemoteCameraHostUiState {
+  status: 'idle' | 'waiting' | 'connected' | 'error';
+  qrPayload: string;
+  qrSvg: string;
+  ip?: string;
+  port?: number;
+  pin?: string;
+  room?: string;
+  mode?: 'wifi-lan' | 'web-room' | 'manual';
+  manualOffer?: string;
+  error?: string;
+}
+
 const PERF_MODE_OPTIONS: Array<{ id: CameraPerformanceMode; label: string }> = [
   { id: 'auto', label: 'Auto' },
   { id: 'fluid', label: 'Fluido (Sin lag)' },
@@ -73,6 +89,12 @@ interface CameraBeautyPopoverProps {
   cameraVideoEl: HTMLVideoElement | null;
   onToggleCamera: () => void;
   onStartStopRecording: () => void;
+  cameraSource?: 'local' | 'remote';
+  onChangeCameraSource?: (src: 'local' | 'remote') => void;
+  remoteCamState?: RemoteCameraHostUiState;
+  onStartRemoteCamera?: () => void;
+  onStopRemoteCamera?: () => void;
+  onApplyManualRemoteAnswer?: (code: string) => void;
 }
 
 const SHAPE_OPTIONS: Array<{ id: FacecamShape; label: string }> = [
@@ -107,9 +129,16 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   cameraVideoEl,
   onToggleCamera,
   onStartStopRecording,
+  cameraSource = 'local',
+  onChangeCameraSource,
+  remoteCamState,
+  onStartRemoteCamera,
+  onStopRemoteCamera,
+  onApplyManualRemoteAnswer,
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>('beauty');
   const [compareSplit, setCompareSplit] = useState(false);
+  const [manualAnswerInput, setManualAnswerInput] = useState('');
   const [aiStatus, setAiStatus] = useState<AICameraStatusSnapshot>(() =>
     aiCameraEngine.getStatus()
   );
@@ -366,6 +395,37 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
 
       {/* Persistent Compact Camera Bar & Live Preview */}
       <div className="px-4 pt-3 pb-2.5 bg-[#0C0F14] border-b border-white/[0.07] space-y-2">
+        {onChangeCameraSource && (
+          <div className="grid grid-cols-2 gap-1 bg-[#141821] p-1 rounded-xl border border-white/[0.07]">
+            <button
+              id="btn-source-local"
+              type="button"
+              onClick={() => onChangeCameraSource('local')}
+              className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+                cameraSource === 'local'
+                  ? 'bg-[#D4A853]/20 text-[#F3CF86] border border-[#D4A853]/55'
+                  : 'text-[#94A3B8] hover:text-white border border-transparent'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Cámara local
+            </button>
+            <button
+              id="btn-source-remote"
+              type="button"
+              onClick={() => onChangeCameraSource('remote')}
+              className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+                cameraSource === 'remote'
+                  ? 'bg-[#10B981]/20 text-[#6EE7B7] border border-[#10B981]/55'
+                  : 'text-[#94A3B8] hover:text-white border border-transparent'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              Otro teléfono (QR)
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {cameraActive ? (
@@ -374,7 +434,13 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
               <CameraOff className="w-4 h-4 text-[#64748B] shrink-0" />
             )}
             <span className="text-[11.5px] font-medium text-[#F1F5F9] truncate">
-              {cameraActive ? 'Cámara en vivo activa' : 'Cámara del presentador apagada'}
+              {cameraActive
+                ? cameraSource === 'remote'
+                  ? 'Teléfono remoto en vivo'
+                  : 'Cámara en vivo activa'
+                : cameraSource === 'remote'
+                  ? 'Vincular cámara de otro teléfono'
+                  : 'Cámara del presentador apagada'}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -393,25 +459,169 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 {compareSplit ? 'A/B activo' : 'Antes / Después'}
               </button>
             )}
-            <button
-              id="btn-studio-toggle-camera"
-              disabled={cameraLoading}
-              onClick={onToggleCamera}
-              className={`h-7 px-3 rounded-lg text-[11px] font-semibold border transition shrink-0 ${
-                cameraActive
-                  ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
-                  : 'bg-[#181C24] text-[#E2E8F0] border-white/15 hover:border-[#D4A853]/60'
-              }`}
-            >
-              {cameraLoading ? 'Iniciando...' : cameraActive ? 'Apagar' : 'Activar cámara'}
-            </button>
+            {cameraSource === 'local' ? (
+              <button
+                id="btn-studio-toggle-camera"
+                disabled={cameraLoading}
+                onClick={onToggleCamera}
+                className={`h-7 px-3 rounded-lg text-[11px] font-semibold border transition shrink-0 ${
+                  cameraActive
+                    ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                    : 'bg-[#181C24] text-[#E2E8F0] border-white/15 hover:border-[#D4A853]/60'
+                }`}
+              >
+                {cameraLoading ? 'Iniciando...' : cameraActive ? 'Apagar' : 'Activar cámara'}
+              </button>
+            ) : remoteCamState?.status === 'waiting' || remoteCamState?.status === 'connected' ? (
+              <button
+                id="btn-studio-stop-remote"
+                type="button"
+                onClick={onStopRemoteCamera}
+                className="h-7 px-3 rounded-lg text-[11px] font-semibold border bg-red-500/20 text-red-200 border-red-400/50 hover:bg-red-500/30 transition shrink-0"
+              >
+                Desconectar
+              </button>
+            ) : (
+              <button
+                id="btn-studio-start-remote"
+                type="button"
+                disabled={cameraLoading}
+                onClick={onStartRemoteCamera}
+                className="h-7 px-3 rounded-lg text-[11px] font-semibold border bg-[#10B981] text-[#051812] border-[#10B981] hover:bg-[#12CC8E] transition shrink-0"
+              >
+                Generar QR
+              </button>
+            )}
           </div>
         </div>
 
-        {cameraError && (
+        {(cameraError || remoteCamState?.error) && (
           <p className="text-[10px] text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-2.5 py-1.5">
-            {cameraError}
+            {cameraSource === 'remote' ? remoteCamState?.error || cameraError : cameraError}
           </p>
+        )}
+
+        {/* Remote Phone QR Pairing Card (shown until WebRTC video connects) */}
+        {cameraSource === 'remote' && !cameraActive && (
+          <div className="rounded-xl bg-[#11151E] border border-[#10B981]/30 p-3 space-y-2.5">
+            {remoteCamState?.status === 'waiting' ? (
+              <>
+                <div className="flex items-start gap-3">
+                  {remoteCamState.qrSvg ? (
+                    <div
+                      className="w-[126px] h-[126px] rounded-xl bg-white p-1.5 shrink-0 shadow-lg [&>svg]:w-full [&>svg]:h-full"
+                      dangerouslySetInnerHTML={{ __html: remoteCamState.qrSvg }}
+                    />
+                  ) : (
+                    <div className="w-[96px] h-[96px] rounded-xl bg-[#090B0E] border border-white/10 flex items-center justify-center text-[#64748B] shrink-0">
+                      <QrCode className="w-8 h-8" />
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#34D399]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
+                      Esperando otro teléfono…
+                    </div>
+
+                    {remoteCamState.mode === 'wifi-lan' && remoteCamState.ip && (
+                      <div className="rounded-lg bg-[#090B0E] border border-white/10 px-2.5 py-1.5 space-y-0.5">
+                        <div className="text-[9.5px] text-[#94A3B8]">IP Wi-Fi</div>
+                        <div className="text-[13px] font-mono font-bold text-white tracking-wide">
+                          {remoteCamState.ip}
+                        </div>
+                        <div className="flex items-center justify-between pt-0.5 border-t border-white/[0.07]">
+                          <span className="text-[9.5px] text-[#94A3B8]">PIN</span>
+                          <span className="text-[14px] font-mono font-bold text-[#D4A853] tracking-[0.18em]">
+                            {remoteCamState.pin}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {remoteCamState.mode === 'web-room' && remoteCamState.room && (
+                      <div className="rounded-lg bg-[#090B0E] border border-white/10 px-2.5 py-1.5">
+                        <div className="text-[9.5px] text-[#94A3B8]">Sala Web</div>
+                        <div className="text-[14px] font-mono font-bold text-[#D4A853] tracking-widest">
+                          {remoteCamState.room}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={onStartRemoteCamera}
+                        className="h-6 px-2 rounded-md bg-[#181C24] border border-white/12 text-[9.5px] font-medium text-[#CBD5E1] inline-flex items-center gap-1 hover:border-[#D4A853]/50"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" />
+                        Nuevo QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onStopRemoteCamera}
+                        className="h-6 px-2 rounded-md bg-[#181C24] border border-white/12 text-[9.5px] font-medium text-[#94A3B8] hover:text-white"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[10px] text-[#94A3B8] leading-snug">
+                  Abre LuminaSlide en el otro teléfono → toca <strong className="text-[#F3CF86]">Cám. Remota</strong> → escanea este QR o ingresa la IP y el PIN.
+                </p>
+
+                {remoteCamState.mode === 'manual' && remoteCamState.manualOffer && (
+                  <div className="space-y-1.5 pt-1 border-t border-white/[0.08]">
+                    <div className="text-[9.5px] text-[#94A3B8]">
+                      Modo manual (sin servidor LAN/API): copia la respuesta del otro dispositivo.
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={manualAnswerInput}
+                        onChange={(e) => setManualAnswerInput(e.target.value)}
+                        placeholder="Pega código Answer…"
+                        className="flex-1 h-7 px-2 rounded bg-[#090B0E] border border-white/15 text-[10px] text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (manualAnswerInput.trim()) {
+                            onApplyManualRemoteAnswer?.(manualAnswerInput.trim());
+                            setManualAnswerInput('');
+                          }
+                        }}
+                        className="h-7 px-2.5 rounded bg-[#10B981] text-[#051812] text-[10px] font-semibold"
+                      >
+                        Enlazar
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-[11px] font-semibold text-[#F1F5F9]">
+                    Usa la cámara trasera de otro teléfono (Wi-Fi HD)
+                  </div>
+                  <div className="text-[9.5px] text-[#94A3B8]">
+                    Emparejamiento local por QR · Sin servidores externos · Con Beauty IA y fondos
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onStartRemoteCamera}
+                  className="h-8 px-3 rounded-lg bg-[#10B981] hover:bg-[#12CC8E] text-[#051812] text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Mostrar QR
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         {cameraActive && (
@@ -429,6 +639,11 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute top-2 left-2 flex flex-wrap gap-1">
+                    {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#10B981]/25 text-[#6EE7B7] border border-[#10B981]/50 backdrop-blur-sm">
+                        Teléfono remoto · Wi-Fi HD
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 backdrop-blur-sm">
                       {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
                     </span>

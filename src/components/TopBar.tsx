@@ -27,6 +27,7 @@ import {
   ScanText,
   Settings2,
   Shapes,
+  Smartphone,
   Sparkles,
   Square,
   Stamp,
@@ -48,6 +49,7 @@ interface TopBarProps {
   onOpenOcrSurgery: () => void;
   onOpenRehearsalCoach: () => void;
   onOpenSnapshots: () => void;
+  onOpenRemoteCameraSender?: () => void;
   onQuickImportFiles: (files: FileList) => void;
   onImportOverlayImage: (file: File) => void;
   mobilePanel?: 'none' | 'left' | 'right';
@@ -65,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenOcrSurgery,
   onOpenRehearsalCoach,
   onOpenSnapshots,
+  onOpenRemoteCameraSender,
   onQuickImportFiles,
   onImportOverlayImage,
   mobilePanel = 'none',
@@ -508,6 +511,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Settings2 className="w-3.5 h-3.5" />
         </button>
+
+        {onOpenRemoteCameraSender && (
+          <button
+            id="btn-remote-camera-sender"
+            type="button"
+            onClick={onOpenRemoteCameraSender}
+            title="Usar este teléfono como cámara remota HD (Wi-Fi QR)"
+            aria-label="Cámara Remota"
+            className="studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap"
+          >
+            <Smartphone className="w-3.5 h-3.5 text-[#D4A853]" />
+            <span className="hidden sm:inline">Cám. Remota</span>
+          </button>
+        )}
 
         <button
           id="btn-rehearsal-coach"

@@ -34,6 +34,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var cameraController: NativeCameraOverlayController
+    private val wifiSignalingServer = LocalWifiSignalingServer()
+    private var nativeBridge: LuminaNativeBridge? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
@@ -157,6 +159,7 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             webView = webView,
             cameraController = cameraController,
+            wifiSignalingServer = wifiSignalingServer,
             ensureCameraPermission = { cb ->
                 if (hasPermission(Manifest.permission.CAMERA)) {
                     cb(true)
@@ -168,6 +171,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        nativeBridge = bridge
         webView.addJavascriptInterface(bridge, "LuminaNativeBridge")
 
         val assetLoader = WebViewAssetLoader.Builder()
@@ -351,6 +355,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        nativeBridge?.release()
+        nativeBridge = null
         cameraController.release()
         webView.destroy()
         super.onDestroy()

@@ -18,11 +18,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class LuminaNativeBridge(
     private val activity: AppCompatActivity,
     private val webView: WebView,
     private val cameraController: NativeCameraOverlayController,
+    private val wifiSignalingServer: LocalWifiSignalingServer,
     private val ensureCameraPermission: ((Boolean) -> Unit) -> Unit,
 ) {
     private data class PendingTransfer(
@@ -33,6 +35,12 @@ class LuminaNativeBridge(
     )
 
     private val transfers = ConcurrentHashMap<String, PendingTransfer>()
+    private val lanExecutor = Executors.newCachedThreadPool()
+
+    fun release() {
+        wifiSignalingServer.stop()
+        lanExecutor.shutdownNow()
+    }
 
     @JavascriptInterface
     fun isAndroidApp(): Boolean = true
@@ -193,6 +201,72 @@ class LuminaNativeBridge(
             source.copyTo(dest, overwrite = true)
             return Uri.fromFile(dest)
         }
+    }
+
+    @JavascriptInterface
+    fun startWifiSignalingHost(): String {
+        return wifiSignalingServer.start().toJson()
+    }
+
+    @JavascriptInterface
+    fun stopWifiSignalingHost() {
+        wifiSignalingServer.stop()
+    }
+
+    @JavascriptInterface
+    fun setWifiSignalingOffer(sdp: String) {
+        wifiSignalingServer.setOffer(sdp)
+    }
+
+    @JavascriptInterface
+    fun pollWifiSignalingAnswer(): String {
+        return wifiSignalingServer.pollAnswer()
+    }
+
+    @JavascriptInterface
+    fun lanSignalRequestAsync(
+        reqId: String,
+        method: String,
+        ip: String,
+        port: Int,
+        path: String,
+        body: String,
+    ) {
+        lanExecutor.execute {
+            var ok = false
+            var status = 0
+            var respBody = ""
+            try {
+                val (code, text) = LocalLanHttpClient.request(
+                    method = method,
+                    ip = ip,
+                    port = port,
+                    path = path,
+                    body = body.ifEmpty { null }
+                )
+                status = code
+                respBody = text
+                ok = code in 200..299
+            } catch (t: Throwable) {
+                respBody = t.localizedMessage ?: "Error de red local Wi-Fi"
+            }
+            val qId = JSONObject.quote(reqId)
+            val qBody = JSONObject.quote(respBody)
+            val js = "window.__luminaLanHttpCallback && window.__luminaLanHttpCallback($qId, $ok, $status, $qBody);"
+            activity.runOnUiThread {
+                webView.evaluateJavascript(js, null)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun generateQrSvg(text: String): String {
+        return NativeQrHelper.generateQrSvg(text)
+    }
+
+    @JavascriptInterface
+    fun decodeQrFromJpegBase64(b64: String): String {
+        return NativeQrHelper.decodeQrFromJpegBase64(b64)
     }
 
     private fun emitCameraEvent(active: Boolean, error: String?) {

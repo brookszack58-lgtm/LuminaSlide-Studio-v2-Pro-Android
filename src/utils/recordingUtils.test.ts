@@ -9,6 +9,11 @@ import {
   smoothLandmarksEMA,
 } from './cameraBeauty';
 import { patchWebmBufferDuration } from './webmDuration';
+import {
+  buildWifiPairingUri,
+  generateQrSvg,
+  parseRemoteCameraPairingPayload,
+} from './qrCode';
 
 test('computeFacecamRect places circle, card, and wide overlays inside 16:9 canvas bounds', () => {
   const rCircle = computeFacecamRect(1280, 720, {
@@ -154,4 +159,50 @@ test('patchWebmBufferDuration updates existing 8-byte Duration in place', () => 
   assert.equal(patched.length, raw.length);
   const view = new DataView(patched.buffer, patched.byteOffset);
   assert.equal(view.getFloat64(26, false), 42000);
+});
+
+test('parseRemoteCameraPairingPayload parses Wi-Fi URI, web room URL, shorthand IP/PIN, and rejects invalid inputs', () => {
+  const uri = buildWifiPairingUri('192.168.1.42', 18765, '4829');
+  assert.deepEqual(parseRemoteCameraPairingPayload(uri), {
+    kind: 'wifi-lan',
+    ip: '192.168.1.42',
+    port: 18765,
+    pin: '4829',
+  });
+
+  assert.deepEqual(
+    parseRemoteCameraPairingPayload('https://luminaslide.example.com/?remotecam=abc123'),
+    {
+      kind: 'web-room',
+      origin: 'https://luminaslide.example.com',
+      room: 'ABC123',
+    }
+  );
+
+  assert.deepEqual(parseRemoteCameraPairingPayload('192.168.1.42 4829'), {
+    kind: 'wifi-lan',
+    ip: '192.168.1.42',
+    port: 18765,
+    pin: '4829',
+  });
+
+  assert.deepEqual(parseRemoteCameraPairingPayload('192.168.1.42:19000:7391'), {
+    kind: 'wifi-lan',
+    ip: '192.168.1.42',
+    port: 19000,
+    pin: '7391',
+  });
+
+  assert.equal(parseRemoteCameraPairingPayload('not-a-valid-code'), null);
+  assert.equal(parseRemoteCameraPairingPayload('999.999.1.1 1234'), null);
+  assert.equal(parseRemoteCameraPairingPayload('lumina://cam?ip=192.168.1.2&pin=12'), null);
+});
+
+test('generateQrSvg produces valid crisp SVG markup for Wi-Fi pairing payload', () => {
+  const payload = buildWifiPairingUri('192.168.1.42', 18765, '4829');
+  const svg = generateQrSvg(payload);
+  assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '));
+  assert.ok(svg.includes('fill="#FFFFFF"'));
+  assert.ok(svg.includes('fill="#090B0E" d="M'));
+  assert.ok(svg.endsWith('</svg>'));
 });
