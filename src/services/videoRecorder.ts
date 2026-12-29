@@ -12,6 +12,10 @@ import {
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from './aiCameraEngine';
 import { computeNoiseGateGain, liveAudioStudio } from './liveAudioStudio';
+import {
+  drawBroadcastOverlaysToCanvas,
+  type BroadcastOverlayState,
+} from './broadcastOverlay';
 import { injectWebmDuration } from '../utils/webmDuration';
 import {
   jumpCutAndExportVideoNative,
@@ -47,6 +51,8 @@ export interface LiveRecordingFrameState {
   facecamVideo: HTMLVideoElement | null;
   facecamConfig: FacecamConfig;
   isRemoteFacecam?: boolean;
+  broadcastState?: BroadcastOverlayState;
+  broadcastLogoImage?: HTMLImageElement | null;
 }
 
 export interface CompletedRecording {
@@ -266,7 +272,7 @@ export function downloadVideoBlob(blob: Blob, filename: string) {
 /**
  * Draws a transition frame between `prev` and `curr` onto `ctx` (width x height).
  */
-function drawTransitionFrame(
+export function drawTransitionFrame(
   ctx: CanvasRenderingContext2D,
   prev: HTMLCanvasElement | null,
   curr: HTMLCanvasElement,
@@ -1004,6 +1010,16 @@ export async function startLiveStudioRecording(
           state.facecamConfig.virtualBg.mode !== 'transparent'
         );
       }
+    }
+    if (state.broadcastState) {
+      drawBroadcastOverlaysToCanvas(
+        ctx,
+        width,
+        height,
+        state.broadcastState,
+        Date.now(),
+        state.broadcastLogoImage ?? null
+      );
     }
     ctx.restore();
   };

@@ -24,10 +24,13 @@ import {
   Square,
   Timer,
   Trash2,
+  Tv2,
+  Upload,
   Volume2,
   Wifi,
   X,
   Zap,
+  Plus,
 } from 'lucide-react';
 import {
   MUSIC_TRACKS,
@@ -53,6 +56,15 @@ import {
   type RtmpQualityPresetId,
   type RtmpStreamSettings,
 } from '../services/rtmpLiveService';
+import {
+  BROADCAST_THEMES,
+  formatCountdownClock,
+  type BroadcastOverlayState,
+  type BroadcastThemeId,
+  type LowerThirdItem,
+} from '../services/broadcastOverlay';
+import { ANIMATED_BACKDROPS } from '../services/animatedBackdrops';
+import type { AnimatedBackdropId } from '../types/studio';
 import { generateQrSvg } from '../utils/qrCode';
 import { generateNativeQrSvg, isAndroidNativeApp } from '../utils/nativeBridge';
 
@@ -1263,4 +1275,547 @@ export const LiveRtmpPopover: React.FC<LiveRtmpPopoverProps> = ({
     </div>
   );
 };
+
+interface LiveBroadcastPopoverProps {
+  open: boolean;
+  onClose: () => void;
+  state: BroadcastOverlayState;
+  onChangeState: (next: BroadcastOverlayState) => void;
+  onNotify?: (msg: string, tone?: 'info' | 'warn' | 'error') => void;
+}
+
+const COUNTDOWN_PRESETS = [
+  { sec: 30, label: '0:30' },
+  { sec: 60, label: '1:00' },
+  { sec: 180, label: '3:00' },
+  { sec: 300, label: '5:00' },
+];
+
+export const LiveBroadcastPopover: React.FC<LiveBroadcastPopoverProps> = ({
+  open,
+  onClose,
+  state,
+  onChangeState,
+  onNotify,
+}) => {
+  const [newLtKicker, setNewLtKicker] = useState('INVITADO');
+  const [newLtName, setNewLtName] = useState('');
+  const [newLtRole, setNewLtRole] = useState('');
+
+  if (!open) return null;
+
+  const updateCountdown = (patch: Partial<BroadcastOverlayState['countdown']>) => {
+    onChangeState({ ...state, countdown: { ...state.countdown, ...patch } });
+  };
+
+  const updateTicker = (patch: Partial<BroadcastOverlayState['ticker']>) => {
+    onChangeState({ ...state, ticker: { ...state.ticker, ...patch } });
+  };
+
+  const updateCornerLogo = (patch: Partial<BroadcastOverlayState['cornerLogo']>) => {
+    onChangeState({ ...state, cornerLogo: { ...state.cornerLogo, ...patch } });
+  };
+
+  const handleToggleCountdown = () => {
+    const nextActive = !state.countdown.active;
+    updateCountdown({
+      active: nextActive,
+      remainingSec: nextActive
+        ? state.countdown.remainingSec > 0
+          ? state.countdown.remainingSec
+          : state.countdown.totalSec
+        : state.countdown.totalSec,
+    });
+  };
+
+  const handleToggleLowerThird = (id: string) => {
+    if (state.activeLowerThirdId === id) {
+      onChangeState({ ...state, activeLowerThirdId: null });
+    } else {
+      onChangeState({ ...state, activeLowerThirdId: id, lowerThirdShownAtMs: Date.now() });
+    }
+  };
+
+  const handleUpdateLowerThird = (id: string, patch: Partial<LowerThirdItem>) => {
+    onChangeState({
+      ...state,
+      lowerThirds: state.lowerThirds.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    });
+  };
+
+  const handleAddLowerThird = () => {
+    const name = newLtName.trim();
+    if (!name) return;
+    const item: LowerThirdItem = {
+      id: `lt_${Date.now().toString(36)}`,
+      kicker: newLtKicker.trim() || 'EN VIVO',
+      name,
+      role: newLtRole.trim(),
+    };
+    onChangeState({
+      ...state,
+      lowerThirds: [...state.lowerThirds, item],
+      activeLowerThirdId: item.id,
+      lowerThirdShownAtMs: Date.now(),
+    });
+    setNewLtName('');
+    setNewLtRole('');
+    onNotify?.('Rótulo añadido y mostrado en pantalla', 'info');
+  };
+
+  const handleDeleteLowerThird = (id: string) => {
+    onChangeState({
+      ...state,
+      lowerThirds: state.lowerThirds.filter((item) => item.id !== id),
+      activeLowerThirdId: state.activeLowerThirdId === id ? null : state.activeLowerThirdId,
+    });
+  };
+
+  const handleUploadLogo = (file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateCornerLogo({ dataUrl: reader.result, enabled: true });
+        onNotify?.('Logo de esquina cargado y activado', 'info');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const themeIds = Object.keys(BROADCAST_THEMES) as BroadcastThemeId[];
+
+  return (
+    <div
+      id="popover-live-broadcast"
+      className="fixed top-[58px] right-3 z-[65] w-[min(370px,calc(100vw-24px))] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-2xl bg-[#11141A]/98 border border-white/[0.12] shadow-2xl backdrop-blur-xl text-[#E2E8F0]"
+    >
+      <div className="sticky top-0 z-10 px-4 py-3 bg-[#0E1117]/95 border-b border-white/[0.08] flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <span className="w-7 h-7 rounded-lg bg-[#D4A853]/20 border border-[#D4A853]/40 flex items-center justify-center text-[#F3CF86]">
+            <Tv2 className="w-3.5 h-3.5" />
+          </span>
+          <div>
+            <h3 className="text-[12.5px] font-semibold text-white leading-tight">
+              Paquete Broadcast
+            </h3>
+            <p className="text-[10px] text-[#94A3B8]">
+              Temas TV, cuenta regresiva, rótulos, ticker y mosca
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-7 h-7 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="p-3.5 space-y-3.5">
+        {/* 1) Broadcast Themes */}
+        <section className="rounded-xl bg-[#0B0E14] border border-white/[0.07] p-3 space-y-2">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+            Tema visual Broadcast
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {themeIds.map((id) => {
+              const t = BROADCAST_THEMES[id];
+              const active = state.themeId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onChangeState({ ...state, themeId: id })}
+                  className={`px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition ${
+                    active
+                      ? 'bg-white/[0.08] border-[#D4A853]/70 text-white'
+                      : 'bg-[#141821] border-white/[0.06] text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-3 h-3 rounded-full shrink-0 border border-white/25"
+                    style={{ backgroundColor: t.accent }}
+                  />
+                  <span className="text-[10.5px] font-medium truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 2) Pre-show Countdown */}
+        <section className="rounded-xl bg-[#0B0E14] border border-white/[0.07] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <Timer className="w-3.5 h-3.5 text-[#D4A853]" />
+              <span>Cuenta regresiva pre-show</span>
+            </div>
+            <span className="font-mono text-[11px] font-bold text-[#F3CF86]">
+              {formatCountdownClock(state.countdown.remainingSec)}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {COUNTDOWN_PRESETS.map((p) => (
+              <button
+                key={p.sec}
+                type="button"
+                onClick={() =>
+                  updateCountdown({ totalSec: p.sec, remainingSec: p.sec })
+                }
+                className={`h-7 rounded-md border text-[10.5px] font-mono transition ${
+                  state.countdown.totalSec === p.sec
+                    ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#F3CF86]'
+                    : 'bg-[#141821] border-white/[0.06] text-[#CBD5E1] hover:border-white/20'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5">
+            <input
+              type="text"
+              value={state.countdown.title}
+              onChange={(e) => updateCountdown({ title: e.target.value })}
+              placeholder="Título (ej. Empezamos en breve)"
+              className="h-8 px-2.5 rounded-lg bg-[#141821] border border-white/[0.08] text-[11px] text-white outline-none focus:border-[#D4A853]/60"
+            />
+            <input
+              type="text"
+              value={state.countdown.subtitle}
+              onChange={(e) => updateCountdown({ subtitle: e.target.value })}
+              placeholder="Subtítulo del evento"
+              className="h-8 px-2.5 rounded-lg bg-[#141821] border border-white/[0.08] text-[11px] text-white outline-none focus:border-[#D4A853]/60"
+            />
+            <select
+              value={state.countdown.backdropId}
+              onChange={(e) =>
+                updateCountdown({ backdropId: e.target.value as AnimatedBackdropId })
+              }
+              className="studio-select h-8 rounded-lg px-2 text-[11px] outline-none"
+            >
+              {ANIMATED_BACKDROPS.map((b) => (
+                <option key={b.id} value={b.id}>
+                  Fondo: {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            id="btn-broadcast-countdown-toggle"
+            type="button"
+            onClick={handleToggleCountdown}
+            className={`w-full h-8 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+              state.countdown.active
+                ? 'bg-red-600 hover:bg-red-500 text-white'
+                : 'bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E]'
+            }`}
+          >
+            {state.countdown.active ? (
+              <>
+                <Square className="w-3 h-3 fill-current" />
+                <span>Ocultar cuenta regresiva</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3 h-3 fill-current" />
+                <span>Mostrar pantalla pre-show</span>
+              </>
+            )}
+          </button>
+        </section>
+
+        {/* 3) Animated Lower-Thirds */}
+        <section className="rounded-xl bg-[#0B0E14] border border-white/[0.07] p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              Rótulos inferiores (Lower-Thirds)
+            </span>
+            {state.activeLowerThirdId && (
+              <button
+                type="button"
+                onClick={() => onChangeState({ ...state, activeLowerThirdId: null })}
+                className="text-[9.5px] text-amber-300 hover:text-amber-200 font-medium"
+              >
+                Ocultar
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            {state.lowerThirds.map((item) => {
+              const isShown = state.activeLowerThirdId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`rounded-lg border p-2 space-y-1.5 transition ${
+                    isShown
+                      ? 'bg-[#D4A853]/12 border-[#D4A853]/55'
+                      : 'bg-[#141821] border-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLowerThird(item.id)}
+                      className={`h-6 px-2 rounded text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 ${
+                        isShown
+                          ? 'bg-[#D4A853] text-[#090B0E]'
+                          : 'bg-white/[0.07] text-[#E2E8F0] hover:bg-white/[0.14]'
+                      }`}
+                    >
+                      {isShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      <span>{isShown ? 'En aire' : 'Mostrar'}</span>
+                    </button>
+                    <input
+                      type="text"
+                      value={item.kicker}
+                      onChange={(e) => handleUpdateLowerThird(item.id, { kicker: e.target.value })}
+                      className="w-24 h-6 px-1.5 rounded bg-[#090B0E] border border-white/[0.07] text-[9.5px] font-bold uppercase text-[#F3CF86] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLowerThird(item.id)}
+                      title="Eliminar rótulo"
+                      className="w-6 h-6 rounded bg-[#090B0E] hover:bg-red-500/20 text-[#64748B] hover:text-red-300 flex items-center justify-center shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={item.name}
+                      onChange={(e) => handleUpdateLowerThird(item.id, { name: e.target.value })}
+                      placeholder="Nombre / Título"
+                      className="h-6 px-2 rounded bg-[#090B0E] border border-white/[0.07] text-[10.5px] text-white outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={item.role}
+                      onChange={(e) => handleUpdateLowerThird(item.id, { role: e.target.value })}
+                      placeholder="Cargo / Subtítulo"
+                      className="h-6 px-2 rounded bg-[#090B0E] border border-white/[0.07] text-[10.5px] text-[#CBD5E1] outline-none"
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pt-1 border-t border-white/[0.06] space-y-1.5">
+            <div className="grid grid-cols-3 gap-1">
+              <input
+                type="text"
+                value={newLtKicker}
+                onChange={(e) => setNewLtKicker(e.target.value)}
+                placeholder="Etiqueta"
+                className="h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10px] text-white outline-none"
+              />
+              <input
+                type="text"
+                value={newLtName}
+                onChange={(e) => setNewLtName(e.target.value)}
+                placeholder="Nombre"
+                className="h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10px] text-white outline-none"
+              />
+              <input
+                type="text"
+                value={newLtRole}
+                onChange={(e) => setNewLtRole(e.target.value)}
+                placeholder="Subtítulo"
+                className="h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10px] text-white outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleAddLowerThird}
+              disabled={!newLtName.trim()}
+              className="w-full h-7 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[10.5px] font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1 disabled:opacity-40"
+            >
+              <Plus className="w-3 h-3 text-[#D4A853]" />
+              <span>Añadir y mostrar rótulo</span>
+            </button>
+          </div>
+        </section>
+
+        {/* 4) Scrolling News Ticker */}
+        <section className="rounded-xl bg-[#0B0E14] border border-white/[0.07] p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              Ticker de noticias (cintillo)
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                updateTicker({
+                  enabled: !state.ticker.enabled,
+                  startedAtMs: !state.ticker.enabled ? Date.now() : state.ticker.startedAtMs,
+                })
+              }
+              className={`h-6 px-2.5 rounded-full text-[10px] font-semibold border transition ${
+                state.ticker.enabled
+                  ? 'bg-[#10B981]/20 border-[#10B981]/50 text-[#6EE7B7]'
+                  : 'bg-[#141821] border-white/[0.08] text-[#94A3B8]'
+              }`}
+            >
+              {state.ticker.enabled ? 'Activo' : 'Inactivo'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-[100px_1fr] gap-1.5">
+            <input
+              type="text"
+              value={state.ticker.badge}
+              onChange={(e) => updateTicker({ badge: e.target.value })}
+              placeholder="EN VIVO"
+              className="h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10.5px] font-bold uppercase text-[#F3CF86] outline-none"
+            />
+            <input
+              type="text"
+              value={state.ticker.text}
+              onChange={(e) => updateTicker({ text: e.target.value })}
+              placeholder="Texto desplazable en el borde inferior..."
+              className="h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10.5px] text-white outline-none"
+            />
+          </div>
+
+          <label className="block space-y-1 text-[10px] text-[#94A3B8]">
+            <div className="flex justify-between">
+              <span>Velocidad</span>
+              <span className="font-mono text-[#CBD5E1]">{state.ticker.speedPxPerSec} px/s</span>
+            </div>
+            <input
+              type="range"
+              min={40}
+              max={220}
+              step={5}
+              value={state.ticker.speedPxPerSec}
+              onChange={(e) => updateTicker({ speedPxPerSec: Number(e.target.value) })}
+              className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+            />
+          </label>
+        </section>
+
+        {/* 5) Corner Logo / Watermark Bug */}
+        <section className="rounded-xl bg-[#0B0E14] border border-white/[0.07] p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              Logo / Mosca de esquina
+            </span>
+            <button
+              type="button"
+              onClick={() => updateCornerLogo({ enabled: !state.cornerLogo.enabled })}
+              className={`h-6 px-2.5 rounded-full text-[10px] font-semibold border transition ${
+                state.cornerLogo.enabled
+                  ? 'bg-[#38BDF8]/20 border-[#38BDF8]/50 text-[#7DD3FC]'
+                  : 'bg-[#141821] border-white/[0.08] text-[#94A3B8]'
+              }`}
+            >
+              {state.cornerLogo.enabled ? 'Visible' : 'Oculto'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <label className="flex-1 h-8 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[10.5px] font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>{state.cornerLogo.dataUrl ? 'Cambiar imagen' : 'Subir PNG/logo'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handleUploadLogo(e.target.files?.[0] ?? null)}
+              />
+            </label>
+            {state.cornerLogo.dataUrl && (
+              <button
+                type="button"
+                onClick={() => updateCornerLogo({ dataUrl: null })}
+                title="Usar texto en lugar de imagen"
+                className="h-8 px-2.5 rounded-lg bg-[#181C24] hover:bg-red-500/20 border border-white/[0.08] text-[10px] text-[#94A3B8] hover:text-red-300"
+              >
+                Quitar
+              </button>
+            )}
+          </div>
+
+          {!state.cornerLogo.dataUrl && (
+            <input
+              type="text"
+              value={state.cornerLogo.textLabel}
+              onChange={(e) => updateCornerLogo({ textLabel: e.target.value })}
+              placeholder="Texto de insignia (ej. EN VIVO)"
+              className="w-full h-7 px-2 rounded bg-[#141821] border border-white/[0.08] text-[10.5px] text-white outline-none"
+            />
+          )}
+
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                ['top-left', 'Arriba izq.'],
+                ['top-right', 'Arriba der.'],
+                ['bottom-left', 'Abajo izq.'],
+                ['bottom-right', 'Abajo der.'],
+              ] as const
+            ).map(([pos, label]) => (
+              <button
+                key={pos}
+                type="button"
+                onClick={() => updateCornerLogo({ position: pos })}
+                className={`h-6 rounded border text-[9.5px] font-medium ${
+                  state.cornerLogo.position === pos
+                    ? 'bg-[#38BDF8]/20 border-[#38BDF8]/55 text-[#7DD3FC]'
+                    : 'bg-[#141821] border-white/[0.06] text-[#94A3B8]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[10px] text-[#94A3B8]">
+            <label className="space-y-0.5">
+              <div className="flex justify-between">
+                <span>Tamaño</span>
+                <span className="font-mono text-[#CBD5E1]">{state.cornerLogo.sizePct}%</span>
+              </div>
+              <input
+                type="range"
+                min={6}
+                max={20}
+                step={1}
+                value={state.cornerLogo.sizePct}
+                onChange={(e) => updateCornerLogo({ sizePct: Number(e.target.value) })}
+                className="w-full accent-[#38BDF8] h-1.5 cursor-pointer"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <div className="flex justify-between">
+                <span>Opacidad</span>
+                <span className="font-mono text-[#CBD5E1]">
+                  {Math.round(state.cornerLogo.opacity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.2}
+                max={1}
+                step={0.05}
+                value={state.cornerLogo.opacity}
+                onChange={(e) => updateCornerLogo({ opacity: Number(e.target.value) })}
+                className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+              />
+            </label>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
+
 

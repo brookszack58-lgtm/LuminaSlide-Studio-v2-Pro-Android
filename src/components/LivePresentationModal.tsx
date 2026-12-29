@@ -32,6 +32,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   Square,
+  Tv2,
   Video,
   X,
 } from 'lucide-react';
@@ -121,6 +122,7 @@ import {
 import {
   LiveAudioPopover,
   LiveAudiencePopover,
+  LiveBroadcastPopover,
   LiveHandsFreePopover,
   LiveRtmpPopover,
 } from './LiveStudioPopovers';
@@ -171,6 +173,11 @@ import {
   type RtmpLiveStatus,
   type RtmpStreamSettings,
 } from '../services/rtmpLiveService';
+import {
+  createDefaultBroadcastState,
+  drawBroadcastOverlaysToCanvas,
+  type BroadcastOverlayState,
+} from '../services/broadcastOverlay';
 
 const CHANNEL_NAME = 'luminaslide-live-sync';
 
@@ -211,16 +218,91 @@ function computeCameraTransform(wp: CameraWaypoint | null): string {
   return `scale(${scale.toFixed(3)}) translate3d(${tx.toFixed(2)}%, ${ty.toFixed(2)}%, 0)`;
 }
 
+const BroadcastCanvasOverlay: React.FC<{
+  state: BroadcastOverlayState;
+  logoImg?: HTMLImageElement | null;
+}> = ({ state, logoImg }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const logoRef = useRef(logoImg);
+  logoRef.current = logoImg;
+
+  const needsAnimation =
+    state.countdown.active ||
+    state.ticker.enabled ||
+    Boolean(state.activeLowerThirdId);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawBroadcastOverlaysToCanvas(
+        ctx,
+        canvas.width,
+        canvas.height,
+        stateRef.current,
+        Date.now(),
+        logoRef.current
+      );
+    };
+
+    draw();
+    if (!needsAnimation) return;
+
+    const fpsMs = state.ticker.enabled ? 33 : 100;
+    const id = window.setInterval(draw, fpsMs);
+    return () => window.clearInterval(id);
+  }, [state, logoImg, needsAnimation]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={CANVAS_WIDTH}
+      height={CANVAS_HEIGHT}
+      className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${
+        state.countdown.active ? 'z-[26]' : 'z-[24]'
+      }`}
+    />
+  );
+};
+
 const StageOverlays: React.FC<{
   stageTool: StageTool;
   pointer: { nx: number; ny: number } | null;
   strokes: LiveStroke[];
   poll?: AudiencePollState | null;
   pinnedQuestion?: PinnedQuestionPayload | null;
-}> = ({ stageTool, pointer, strokes, poll, pinnedQuestion }) => {
+  broadcastState?: BroadcastOverlayState | null;
+  broadcastLogoImg?: HTMLImageElement | null;
+}> = ({
+  stageTool,
+  pointer,
+  strokes,
+  poll,
+  pinnedQuestion,
+  broadcastState,
+  broadcastLogoImg,
+}) => {
   const pollStats = poll && poll.showOnStage ? computePollPercentages(poll.counts) : null;
+  const hasBroadcastActive = Boolean(
+    broadcastState &&
+      (broadcastState.countdown.active ||
+        broadcastState.activeLowerThirdId ||
+        broadcastState.ticker.enabled ||
+        broadcastState.cornerLogo.enabled)
+  );
   return (
   <>
+    {/* Live Broadcast Package Overlays (Countdown, Lower-Third, Ticker, Corner Logo) */}
+    {hasBroadcastActive && broadcastState && (
+      <BroadcastCanvasOverlay state={broadcastState} logoImg={broadcastLogoImg} />
+    )}
+
     {/* Live Freehand Annotation Strokes */}
     {strokes.length > 0 && (
       <svg
@@ -932,6 +1014,15 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [audiencePopoverOpen, setAudiencePopoverOpen] = useState(false);
   const [handsFreePopoverOpen, setHandsFreePopoverOpen] = useState(false);
   const [rtmpPopoverOpen, setRtmpPopoverOpen] = useState(false);
+  const [broadcastPopoverOpen, setBroadcastPopoverOpen] = useState(false);
+  const [broadcastState, setBroadcastState] = useState<BroadcastOverlayState>(() =>
+    createDefaultBroadcastState(project.name)
+  );
+  const [broadcastLogoImg, setBroadcastLogoImg] = useState<HTMLImageElement | null>(null);
+  const broadcastStateRef = useRef<BroadcastOverlayState>(broadcastState);
+  broadcastStateRef.current = broadcastState;
+  const broadcastLogoImgRef = useRef<HTMLImageElement | null>(null);
+  broadcastLogoImgRef.current = broadcastLogoImg;
 
   // Option 3 AVANZADO: Jump-Cut IA Silence Remover state
   const [jumpCutConfig, setJumpCutConfig] = useState<JumpCutConfig>(() =>
@@ -1223,6 +1314,57 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       noticeTimerRef.current = null;
     }, 4800);
   }, []);
+
+  // Preload Broadcast Corner Logo image when dataUrl changes
+  useEffect(() => {
+    const src = broadcastState.cornerLogo.dataUrl;
+    if (!src) {
+      setBroadcastLogoImg(null);
+      return;
+    }
+    let alive = true;
+    const img = new Image();
+    img.onload = () => {
+      if (alive) setBroadcastLogoImg(img);
+    };
+    img.onerror = () => {
+      if (alive) setBroadcastLogoImg(null);
+    };
+    img.src = src;
+    return () => {
+      alive = false;
+    };
+  }, [broadcastState.cornerLogo.dataUrl]);
+
+  // 1-second Broadcast Pre-Show Countdown interval
+  useEffect(() => {
+    if (!broadcastState.countdown.active) return;
+    const id = window.setInterval(() => {
+      setBroadcastState((prev) => {
+        if (!prev.countdown.active) return prev;
+        const nextRem = prev.countdown.remainingSec - 1;
+        if (nextRem <= 0) {
+          showNotice('¡En vivo! Cuenta regresiva finalizada', 'info');
+          return {
+            ...prev,
+            countdown: {
+              ...prev.countdown,
+              active: false,
+              remainingSec: prev.countdown.totalSec,
+            },
+          };
+        }
+        return {
+          ...prev,
+          countdown: {
+            ...prev.countdown,
+            remainingSec: nextRem,
+          },
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [broadcastState.countdown.active, showNotice]);
 
   // Keep mutable frame ref synced for the 30fps recording compositor
   useEffect(() => {
@@ -1696,6 +1838,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           facecamVideo: cameraVideoRef.current,
           facecamConfig: liveFrameStateRef.current.facecamConfig,
           isRemoteFacecam: cameraSource === 'remote',
+          broadcastState: broadcastStateRef.current,
+          broadcastLogoImage: broadcastLogoImgRef.current,
         }),
         onExternalStop: () => {
           void finishRecording();
@@ -1908,19 +2052,29 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     if (now - lastStagePushAtRef.current < 120) return;
     lastStagePushAtRef.current = now;
 
-    if (blackout) {
+    if (blackout && !broadcastState.countdown.active) {
       pushNativeStageFrame('', true, slide.title || '', index + 1, project.slides.length);
       return;
     }
     const src = renderedCanvasRef.current;
-    if (!src) return;
+    if (!src && !broadcastState.countdown.active) return;
     try {
       const scratch = document.createElement('canvas');
       scratch.width = 1280;
       scratch.height = 720;
       const sctx = scratch.getContext('2d');
       if (!sctx) return;
-      sctx.drawImage(src, 0, 0, 1280, 720);
+      if (src) {
+        sctx.drawImage(src, 0, 0, 1280, 720);
+      }
+      drawBroadcastOverlaysToCanvas(
+        sctx,
+        1280,
+        720,
+        broadcastStateRef.current,
+        Date.now(),
+        broadcastLogoImgRef.current
+      );
       const b64 = scratch.toDataURL('image/jpeg', 0.78);
       pushNativeStageFrame(b64, false, slide.title || '', index + 1, project.slides.length);
     } catch {
@@ -1936,6 +2090,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     project.slides.length,
     activePoll,
     activePinnedQuestion,
+    broadcastState,
+    broadcastLogoImg,
   ]);
 
   const handleHandsFreeAction = useCallback(
@@ -2009,12 +2165,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   }, [bluetoothKeysEnabled, handleHandsFreeAction]);
 
   const openOnlyPopover = useCallback(
-    (target: 'none' | 'studio' | 'audio' | 'audience' | 'handsfree' | 'rtmp') => {
+    (target: 'none' | 'studio' | 'audio' | 'audience' | 'handsfree' | 'rtmp' | 'broadcast') => {
       setStudioPopoverOpen(target === 'studio');
       setAudioPopoverOpen(target === 'audio');
       setAudiencePopoverOpen(target === 'audience');
       setHandsFreePopoverOpen(target === 'handsfree');
       setRtmpPopoverOpen(target === 'rtmp');
+      setBroadcastPopoverOpen(target === 'broadcast');
     },
     []
   );
@@ -2214,6 +2371,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           }
         }
       }
+      drawBroadcastOverlaysToCanvas(
+        ctx,
+        dims.width,
+        dims.height,
+        broadcastStateRef.current,
+        Date.now(),
+        broadcastLogoImgRef.current
+      );
       try {
         pushNativeRtmpVideoFrame(canvas.toDataURL('image/jpeg', 0.72));
       } catch {
@@ -2513,7 +2678,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           audioPopoverOpen ||
           audiencePopoverOpen ||
           handsFreePopoverOpen ||
-          rtmpPopoverOpen
+          rtmpPopoverOpen ||
+          broadcastPopoverOpen
         ) {
           openOnlyPopover('none');
         } else if (!document.fullscreenElement) {
@@ -2535,6 +2701,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     audiencePopoverOpen,
     handsFreePopoverOpen,
     rtmpPopoverOpen,
+    broadcastPopoverOpen,
     bluetoothKeysEnabled,
     handleHandsFreeAction,
     openOnlyPopover,
@@ -2833,6 +3000,25 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               {rtmpStatus.status === 'live' && (
                 <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-ping" />
               )}
+            </button>
+            <button
+              id="btn-live-broadcast"
+              type="button"
+              onClick={() => openOnlyPopover(broadcastPopoverOpen ? 'none' : 'broadcast')}
+              title="Paquete Broadcast: Cuenta regresiva, rótulos (lower-thirds), ticker y logo de esquina"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                broadcastPopoverOpen
+                  ? 'bg-[#D4A853] text-[#090B0E]'
+                  : broadcastState.countdown.active ||
+                      broadcastState.activeLowerThirdId ||
+                      broadcastState.ticker.enabled ||
+                      broadcastState.cornerLogo.enabled
+                    ? 'bg-[#D4A853]/20 text-[#F3CF86]'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Tv2 className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">TV</span>
             </button>
           </div>
 
@@ -3133,6 +3319,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 strokes={strokes}
                 poll={activePoll}
                 pinnedQuestion={activePinnedQuestion}
+                broadcastState={broadcastState}
+                broadcastLogoImg={broadcastLogoImg}
               />
               <FacecamStageOverlay
                 videoEl={cameraVideoRef.current}
@@ -3203,6 +3391,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     strokes={strokes}
                     poll={activePoll}
                     pinnedQuestion={activePinnedQuestion}
+                    broadcastState={broadcastState}
+                    broadcastLogoImg={broadcastLogoImg}
                   />
                   <FacecamStageOverlay
                     videoEl={cameraVideoRef.current}
@@ -3603,6 +3793,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         }}
         onStopStream={handleStopRtmpStream}
         validationError={rtmpValidationError}
+      />
+
+      <LiveBroadcastPopover
+        open={broadcastPopoverOpen}
+        onClose={() => setBroadcastPopoverOpen(false)}
+        state={broadcastState}
+        onChangeState={setBroadcastState}
+        onNotify={showNotice}
       />
 
       {/* Post-Recording Verification, Fast Trim, Jump-Cut IA, Gallery Save & Native Share Modal */}

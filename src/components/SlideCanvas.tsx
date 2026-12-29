@@ -326,22 +326,31 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     };
   }, [store]);
 
+  const multiDragRef = useRef<{
+    draggedId: string;
+    origins: Map<string, { x: number; y: number }>;
+  } | null>(null);
+
   useEffect(() => {
     const tr = transformerRef.current;
     const stage = stageRef.current;
     if (!tr || !stage) return;
 
-    if (store.selectedLayerId && store.activeTool === 'select' && !inlineEdit) {
-      const node = stage.findOne(`#${store.selectedLayerId}`);
-      if (node && !store.selectedLayer?.locked) {
-        tr.nodes([node]);
-        tr.getLayer()?.batchDraw();
-        return;
+    if (store.selectedLayerIds.length > 0 && store.activeTool === 'select' && !inlineEdit && slide) {
+      const unlockedNodes: Konva.Node[] = [];
+      for (const id of store.selectedLayerIds) {
+        const layerObj = slide.layers.find((l) => l.id === id);
+        if (!layerObj || layerObj.locked || !layerObj.visible) continue;
+        const node = stage.findOne(`#${id}`);
+        if (node) unlockedNodes.push(node);
       }
+      tr.nodes(unlockedNodes);
+      tr.getLayer()?.batchDraw();
+      return;
     }
     tr.nodes([]);
     tr.getLayer()?.batchDraw();
-  }, [store.selectedLayerId, store.activeTool, store.selectedLayer, slide?.layers, inlineEdit]);
+  }, [store.selectedLayerIds, store.activeTool, slide?.layers, inlineEdit]);
 
   useEffect(() => {
     if (!inlineEdit) return;
@@ -782,13 +791,61 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   onClick: (e: Konva.KonvaEventObject<MouseEvent>) => {
                     if (store.activeTool !== 'select') return;
                     e.cancelBubble = true;
-                    store.setSelectedLayerId(layer.id);
+                    store.selectLayer(layer.id, Boolean(e.evt?.shiftKey));
                   },
-                  onDragStart: () => store.setSelectedLayerId(layer.id),
-                  onDragMove: (e: Konva.KonvaEventObject<DragEvent>) =>
-                    handleLayerDragMove(layer.id, e),
+                  onDragStart: () => {
+                    if (
+                      store.selectedLayerIds.length > 1 &&
+                      store.selectedLayerIds.includes(layer.id) &&
+                      slide
+                    ) {
+                      const origins = new Map<string, { x: number; y: number }>();
+                      for (const id of store.selectedLayerIds) {
+                        const target = slide.layers.find((l) => l.id === id);
+                        if (target && !target.locked) {
+                          origins.set(id, { x: target.x, y: target.y });
+                        }
+                      }
+                      multiDragRef.current = { draggedId: layer.id, origins };
+                    } else {
+                      multiDragRef.current = null;
+                      store.setSelectedLayerId(layer.id);
+                    }
+                  },
+                  onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => {
+                    handleLayerDragMove(layer.id, e);
+                    const md = multiDragRef.current;
+                    if (md && md.draggedId === layer.id) {
+                      const originDragged = md.origins.get(layer.id);
+                      const stage = stageRef.current;
+                      if (originDragged && stage) {
+                        const dx = e.target.x() - originDragged.x;
+                        const dy = e.target.y() - originDragged.y;
+                        md.origins.forEach((orig, id) => {
+                          if (id === layer.id) return;
+                          const sibling = stage.findOne(`#${id}`);
+                          if (sibling) {
+                            sibling.position({ x: orig.x + dx, y: orig.y + dy });
+                          }
+                        });
+                      }
+                    }
+                  },
                   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => {
                     setSnapGuides({ v: [], h: [] });
+                    const md = multiDragRef.current;
+                    if (md && md.draggedId === layer.id) {
+                      const originDragged = md.origins.get(layer.id);
+                      multiDragRef.current = null;
+                      if (originDragged) {
+                        const dx = Math.round(e.target.x() - originDragged.x);
+                        const dy = Math.round(e.target.y() - originDragged.y);
+                        if (dx !== 0 || dy !== 0) {
+                          store.moveSelectedLayersBy(dx, dy);
+                        }
+                        return;
+                      }
+                    }
                     store.updateLayer(layer.id, {
                       x: Math.round(e.target.x()),
                       y: Math.round(e.target.y()),
@@ -1052,8 +1109,87 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
               />
             </Layer>
 
-            {/* Top Interactive Overlay Layer (Snap Guides, 2.5D Camera Frames, Retouch Previews) */}
+            {/* Top Interactive Overlay Layer (Snap Guides, Safe Zones, 2.5D Camera Frames, Retouch Previews) */}
             <Layer listening={false}>
+              {/* Non-exported Safe-Zone Guides (Reels/TikTok 9:16 or YouTube 16:9) */}
+              {store.project.safeZoneGuide === 'reels-9-16' && (
+                <Group>
+                  {/* Dim outer 16:9 wings outside centered 608x1080 vertical crop */}
+                  <Rect x={0} y={0} width={656} height={CANVAS_HEIGHT} fill="rgba(0,0,0,0.42)" />
+                  <Rect x={1264} y={0} width={656} height={CANVAS_HEIGHT} fill="rgba(0,0,0,0.42)" />
+                  {/* TikTok / Reels HUD unsafe strips inside 9:16 crop */}
+                  <Rect x={656} y={0} width={608} height={110} fill="rgba(236,72,153,0.16)" />
+                  <Rect x={656} y={820} width={608} height={260} fill="rgba(236,72,153,0.18)" />
+                  <Rect x={1159} y={110} width={105} height={710} fill="rgba(236,72,153,0.14)" />
+                  {/* Outer 9:16 vertical crop frame */}
+                  <Rect
+                    x={656}
+                    y={2}
+                    width={608}
+                    height={CANVAS_HEIGHT - 4}
+                    stroke="#EC4899"
+                    strokeWidth={3}
+                    dash={[14, 8]}
+                  />
+                  {/* Label badge */}
+                  <Rect x={672} y={18} width={332} height={32} fill="rgba(236,72,153,0.9)" cornerRadius={6} />
+                  <KonvaText
+                    x={684}
+                    y={26}
+                    text="ZONA SEGURA 9:16 · REELS / TIKTOK"
+                    fontFamily="Inter"
+                    fontSize={15}
+                    fontStyle="bold"
+                    fill="#FFFFFF"
+                  />
+                </Group>
+              )}
+
+              {store.project.safeZoneGuide === 'youtube-16-9' && (
+                <Group>
+                  {/* 5% action-safe margin */}
+                  <Rect
+                    x={96}
+                    y={54}
+                    width={1728}
+                    height={972}
+                    stroke="#38BDF8"
+                    strokeWidth={2.5}
+                    dash={[14, 8]}
+                  />
+                  {/* Bottom-right YouTube duration badge unsafe box */}
+                  <Rect
+                    x={1690}
+                    y={970}
+                    width={200}
+                    height={76}
+                    fill="rgba(56,189,248,0.22)"
+                    stroke="#38BDF8"
+                    strokeWidth={2}
+                    cornerRadius={8}
+                  />
+                  <KonvaText
+                    x={1716}
+                    y={999}
+                    text="DURACIÓN YT"
+                    fontFamily="Inter"
+                    fontSize={19}
+                    fontStyle="bold"
+                    fill="#E0F2FE"
+                  />
+                  <Rect x={96} y={14} width={290} height={30} fill="rgba(56,189,248,0.9)" cornerRadius={6} />
+                  <KonvaText
+                    x={108}
+                    y={22}
+                    text="ZONA SEGURA YOUTUBE 16:9"
+                    fontFamily="Inter"
+                    fontSize={15}
+                    fontStyle="bold"
+                    fill="#082F49"
+                  />
+                </Group>
+              )}
+
               {/* 2.5D Camera Waypoint Frames when camera tool active */}
               {store.activeTool === 'camera-waypoint' &&
                 (slide.cameraWaypoints || []).map((wp) => (

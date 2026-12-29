@@ -636,6 +636,50 @@ export async function shareVideoCrossPlatform(
   triggerWebDownload(blob, filename);
 }
 
+export async function saveImageToGalleryCrossPlatform(
+  blob: Blob,
+  filename: string
+): Promise<void> {
+  const bridge = getBridge();
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (bridge && transferId) {
+    if (typeof bridge.finishFileSaveWithMode === 'function') {
+      bridge.finishFileSaveWithMode(transferId, 'gallery', false);
+    } else {
+      bridge.finishFileSave(transferId, false);
+    }
+    return;
+  }
+  triggerWebDownload(blob, filename);
+}
+
+export async function shareFileCrossPlatform(
+  blob: Blob,
+  filename: string
+): Promise<void> {
+  const bridge = getBridge();
+  const transferId = await uploadBlobToNativeTransfer(blob, filename);
+  if (bridge && transferId) {
+    if (typeof bridge.finishFileSaveWithMode === 'function') {
+      bridge.finishFileSaveWithMode(transferId, 'share-only', true);
+    } else {
+      bridge.finishFileSave(transferId, true);
+    }
+    return;
+  }
+  try {
+    const cleanMime = (blob.type || 'image/png').split(';')[0].trim() || 'image/png';
+    const file = new File([blob], filename, { type: cleanMime });
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: filename });
+      return;
+    }
+  } catch {
+    // fallback to download
+  }
+  triggerWebDownload(blob, filename);
+}
+
 export async function trimAndExportVideoNative(
   blob: Blob,
   filename: string,

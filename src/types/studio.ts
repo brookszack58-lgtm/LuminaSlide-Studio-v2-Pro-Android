@@ -348,6 +348,15 @@ export interface ScriptParagraph {
   text: string;
 }
 
+export interface SlideVoiceoverMeta {
+  assetKey: string; // idb-audio://<id>
+  durationSec: number;
+  recordedAt: number;
+  mimeType: string;
+}
+
+export type SafeZoneGuideMode = 'none' | 'reels-9-16' | 'youtube-16-9';
+
 export interface Slide {
   id: string;
   title: string;
@@ -362,6 +371,7 @@ export interface Slide {
   script: ScriptParagraph[];
   transitionOverride?: TransitionType;
   animatedBackdrop?: AnimatedBackdropConfig;
+  voiceover?: SlideVoiceoverMeta;
   cameraWaypoints?: CameraWaypoint[];
   extractedPalette?: string[];
   thumbnailCache?: string;
@@ -374,6 +384,7 @@ export interface ProjectData {
   defaultTransition: TransitionType;
   showThirdsGrid: boolean;
   snapToGuides: boolean;
+  safeZoneGuide?: SafeZoneGuideMode;
   slides: Slide[];
 }
 

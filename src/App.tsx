@@ -12,6 +12,8 @@ import { OcrSurgeryModal } from './components/OcrSurgeryModal';
 import { RehearsalCoachModal } from './components/RehearsalCoachModal';
 import { SnapshotsModal } from './components/SnapshotsModal';
 import { SlideCreatorModal } from './components/SlideCreatorModal';
+import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
+import { StoryboardView } from './components/StoryboardView';
 import {
   AudienceProjectorView,
   LivePresentationModal,
@@ -54,6 +56,7 @@ function StudioWorkspace() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importModalTab, setImportModalTab] = useState<'slides' | 'docs'>('slides');
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [thumbnailModalOpen, setThumbnailModalOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
@@ -91,6 +94,7 @@ function StudioWorkspace() {
         liveModalOpen ||
         importModalOpen ||
         exportModalOpen ||
+        thumbnailModalOpen ||
         aiModalOpen ||
         ocrModalOpen ||
         coachModalOpen ||
@@ -120,8 +124,44 @@ function StudioWorkspace() {
       if (isEditingText) return;
 
       const k = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && e.altKey && k === 'c') {
+        e.preventDefault();
+        if (store.copySelectedLayerStyle()) {
+          notify('Estilo de capa copiado', 'info');
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.altKey && k === 'v') {
+        e.preventDefault();
+        const count = store.pasteStyleToSelectedLayers();
+        notify(
+          count > 0
+            ? `Estilo aplicado a ${count} ${count === 1 ? 'capa' : 'capas'}`
+            : 'No hay capas compatibles o estilo copiado',
+          count > 0 ? 'success' : 'info'
+        );
+        return;
+      }
+      if (
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown') &&
+        store.selectedLayerIds.length > 0
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 2;
+        if (e.key === 'ArrowLeft') store.moveSelectedLayersBy(-step, 0);
+        else if (e.key === 'ArrowRight') store.moveSelectedLayersBy(step, 0);
+        else if (e.key === 'ArrowUp') store.moveSelectedLayersBy(0, -step);
+        else if (e.key === 'ArrowDown') store.moveSelectedLayersBy(0, step);
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (store.selectedLayerId) {
+        if (store.selectedLayerIds.length > 1) {
+          e.preventDefault();
+          store.deleteSelectedLayers();
+        } else if (store.selectedLayerId) {
           e.preventDefault();
           store.deleteLayer(store.selectedLayerId);
         }
@@ -154,9 +194,11 @@ function StudioWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     store,
+    notify,
     liveModalOpen,
     importModalOpen,
     exportModalOpen,
+    thumbnailModalOpen,
     aiModalOpen,
     ocrModalOpen,
     coachModalOpen,
@@ -276,6 +318,9 @@ function StudioWorkspace() {
         }}
         onOpenSnapshots={() => setSnapshotsModalOpen(true)}
         onOpenRemoteCameraSender={() => setRemoteSenderOpen(true)}
+        onOpenThumbnailStudio={() => {
+          if (store.activeSlide) setThumbnailModalOpen(true);
+        }}
         onQuickImportFiles={handleQuickImportFiles}
         onImportOverlayImage={handleImportOverlayImage}
         onImportVideoLayer={handleImportVideoLayer}
@@ -313,16 +358,25 @@ function StudioWorkspace() {
               setMobilePanel('none');
               setCreatorModalTab(tab);
             }}
+            onOpenExportModal={() => {
+              setMobilePanel('none');
+              if (store.activeSlide) setExportModalOpen(true);
+            }}
+            onNotify={notify}
             onCloseMobile={() => setMobilePanel('none')}
           />
         </div>
 
-        <SlideCanvas
-          store={store}
-          onOpenImportSlides={() => openImportModal('slides')}
-          onOpenImportDocs={() => openImportModal('docs')}
-          onNotify={notify}
-        />
+        {store.editorViewMode === 'storyboard' ? (
+          <StoryboardView store={store} />
+        ) : (
+          <SlideCanvas
+            store={store}
+            onOpenImportSlides={() => openImportModal('slides')}
+            onOpenImportDocs={() => openImportModal('docs')}
+            onNotify={notify}
+          />
+        )}
 
         <div
           className={`${
@@ -393,7 +447,21 @@ function StudioWorkspace() {
           project={store.project}
           activeSlide={store.activeSlide}
           activeSlideIndex={store.activeSlideIndex}
+          onOpenThumbnailStudio={() => {
+            setExportModalOpen(false);
+            setThumbnailModalOpen(true);
+          }}
           onClose={() => setExportModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {thumbnailModalOpen && store.activeSlide && (
+        <ThumbnailStudioModal
+          slide={store.activeSlide}
+          projectName={store.project.name}
+          onAddSlideFromCover={(s) => store.insertSlidesAfterActive([s])}
+          onClose={() => setThumbnailModalOpen(false)}
           onNotify={notify}
         />
       )}

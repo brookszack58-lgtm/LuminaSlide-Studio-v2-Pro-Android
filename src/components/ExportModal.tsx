@@ -8,10 +8,12 @@ import {
   FileText,
   Film,
   Loader2,
+  Mic,
   Presentation,
+  Sparkles,
   X,
 } from 'lucide-react';
-import type { ProjectData, Slide } from '../types/studio';
+import { formatDuration, type ProjectData, type Slide } from '../types/studio';
 import {
   exportAllSlidesZip,
   exportSingleSlideImage,
@@ -19,13 +21,16 @@ import {
   exportToHandoutPdf,
   exportToPdf,
 } from '../services/exporters';
-import { exportAutomatedVideoShowcase } from '../services/videoRecorder';
+import { exportAutomatedVideoShowcase, type RecordingAspect } from '../services/videoRecorder';
+import { exportNarratedPresentationVideo } from '../services/narratedVideoCompiler';
+import { computeNarratedTimeline } from '../services/voiceoverStore';
 import { exportProjectFile } from '../services/storage';
 
 interface ExportModalProps {
   project: ProjectData;
   activeSlide: Slide;
   activeSlideIndex: number;
+  onOpenThumbnailStudio?: () => void;
   onClose: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -34,6 +39,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   project,
   activeSlide,
   activeSlideIndex,
+  onOpenThumbnailStudio,
   onClose,
   onNotify,
 }) => {
@@ -41,6 +47,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [statusLabel, setStatusLabel] = useState('');
   const [pct, setPct] = useState(0);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [narratedAspect, setNarratedAspect] = useState<RecordingAspect>('16:9');
+  const [silentSlideSec, setSilentSlideSec] = useState(4);
+  const narratedTimeline = computeNarratedTimeline(project.slides, silentSlideSec);
 
   const runExport = async (action: () => Promise<string>) => {
     setBusy(true);
@@ -194,6 +203,108 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
             <Download className="w-4 h-4 text-[#94A3B8] shrink-0" />
           </button>
+
+          {/* Automated Narrated Video (Slide-by-Slide Voiceover -> MP4/WebM) */}
+          <div className="p-3.5 rounded-xl bg-[#10B981]/10 border border-[#10B981]/35 space-y-2.5">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[#10B981]/20 text-[#34D399] flex items-center justify-center shrink-0">
+                <Mic className="w-4 h-4" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-[13px] font-semibold text-[#F1F5F9]">
+                  Video Narrado Automático (Voz por lámina)
+                </div>
+                <div className="text-[10.5px] text-[#94A3B8]">
+                  {narratedTimeline.narratedCount}/{project.slides.length} láminas con voz · Duración est.:{' '}
+                  <span className="font-mono text-[#6EE7B7]">
+                    {formatDuration(Math.max(1, Math.round(narratedTimeline.totalDurationSec)))}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+              <div className="inline-flex rounded-lg bg-[#090B0E] border border-white/[0.08] p-0.5">
+                {(['16:9', '9:16'] as const).map((asp) => (
+                  <button
+                    key={asp}
+                    type="button"
+                    onClick={() => setNarratedAspect(asp)}
+                    className={`h-6 px-2 rounded font-mono font-semibold ${
+                      narratedAspect === asp
+                        ? 'bg-[#10B981]/25 text-[#6EE7B7]'
+                        : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    {asp}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex items-center gap-1 text-[#94A3B8]">
+                <span>Sin voz:</span>
+                {[3, 4, 6].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setSilentSlideSec(sec)}
+                    className={`h-6 px-2 rounded font-mono border ${
+                      silentSlideSec === sec
+                        ? 'bg-[#D4A853]/20 border-[#D4A853]/50 text-[#F3CF86]'
+                        : 'bg-[#090B0E] border-white/[0.08] text-[#94A3B8]'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              id="btn-export-narrated-video"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                runExport(() =>
+                  exportNarratedPresentationVideo(project, {
+                    aspect: narratedAspect,
+                    silentSlideSec,
+                    onProgress: (lbl, p) => {
+                      setStatusLabel(lbl);
+                      setPct(p);
+                    },
+                  })
+                )
+              }
+              className="studio-btn w-full h-8 rounded-lg bg-[#10B981] hover:bg-[#14CC8E] text-[#051812] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Film className="w-3.5 h-3.5" />
+              Generar Video Narrado HD ({narratedAspect})
+            </button>
+          </div>
+
+          {onOpenThumbnailStudio && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                onClose();
+                onOpenThumbnailStudio();
+              }}
+              className="studio-btn w-full p-3 rounded-xl bg-[#D4A853]/10 hover:bg-[#D4A853]/18 border border-[#D4A853]/35 text-left flex items-center gap-3 disabled:opacity-50"
+            >
+              <div className="w-9 h-9 rounded-lg bg-[#D4A853]/20 text-[#F3CF86] flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-[12.5px] font-semibold text-[#F1F5F9]">
+                  Abrir Estudio de Miniaturas y Portadas
+                </div>
+                <div className="text-[10.5px] text-[#94A3B8]">
+                  Portadas YouTube 16:9 y Reels/TikTok 9:16 con zonas seguras y recorte IA
+                </div>
+              </div>
+            </button>
+          )}
 
           {/* Single HD Images */}
           <div className="grid grid-cols-2 gap-2">

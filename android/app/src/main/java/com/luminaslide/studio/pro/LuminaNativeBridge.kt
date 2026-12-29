@@ -360,24 +360,30 @@ class LuminaNativeBridge(
     ): String {
         val cleanMime = cleanMimeType(rawMimeType)
         if (destination == "share-only") {
+            val title = when {
+                cleanMime.startsWith("image/") -> "Compartir imagen"
+                cleanMime.startsWith("video/") -> "Compartir video"
+                else -> "Compartir archivo"
+            }
             activity.runOnUiThread {
-                openShareChooser(source, cleanMime, "Compartir video")
+                openShareChooser(source, cleanMime, title)
             }
             return source.absolutePath
         }
 
-        val savedToGallery = destination == "gallery" && cleanMime.startsWith("video/")
-        val galleryUri = if (savedToGallery) {
-            saveToGalleryVideo(source, fileName, cleanMime)
-        } else {
-            null
+        val isVideoGallery = destination == "gallery" && cleanMime.startsWith("video/")
+        val isImageGallery = destination == "gallery" && cleanMime.startsWith("image/")
+        val galleryUri = when {
+            isVideoGallery -> saveToGalleryVideo(source, fileName, cleanMime)
+            isImageGallery -> saveToGalleryImage(source, fileName, cleanMime)
+            else -> null
         }
         val savedUri = galleryUri ?: saveToDownloads(source, fileName, cleanMime)
 
-        val toastMsg = if (galleryUri != null) {
-            "Guardado en Galería · Movies/LuminaSlide/$fileName"
-        } else {
-            "Guardado en Descargas/LuminaSlide/$fileName"
+        val toastMsg = when {
+            galleryUri != null && isImageGallery -> "Guardado en Galería · Pictures/LuminaSlide/$fileName"
+            galleryUri != null -> "Guardado en Galería · Movies/LuminaSlide/$fileName"
+            else -> "Guardado en Descargas/LuminaSlide/$fileName"
         }
 
         activity.runOnUiThread {
@@ -386,7 +392,11 @@ class LuminaNativeBridge(
                 openShareChooser(
                     source,
                     cleanMime,
-                    if (cleanMime.startsWith("video/")) "Compartir video" else "Compartir archivo"
+                    when {
+                        cleanMime.startsWith("image/") -> "Compartir imagen"
+                        cleanMime.startsWith("video/") -> "Compartir video"
+                        else -> "Compartir archivo"
+                    }
                 )
             }
         }
@@ -405,6 +415,39 @@ class LuminaNativeBridge(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         activity.startActivity(Intent.createChooser(intent, chooserTitle))
+    }
+
+    private fun saveToGalleryImage(source: File, fileName: String, rawMimeType: String): Uri? {
+        val cleanMime = cleanMimeType(rawMimeType, "image/png")
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, cleanMime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LuminaSlide")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = activity.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+                resolver.openOutputStream(uri)?.use { dst ->
+                    source.inputStream().use { src -> src.copyTo(dst) }
+                }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                uri
+            } else {
+                @Suppress("DEPRECATION")
+                val pics = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                val destDir = File(pics, "LuminaSlide").apply { mkdirs() }
+                val dest = File(destDir, fileName)
+                source.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(activity, arrayOf(dest.absolutePath), arrayOf(cleanMime), null)
+                Uri.fromFile(dest)
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun saveToGalleryVideo(source: File, fileName: String, rawMimeType: String): Uri? {

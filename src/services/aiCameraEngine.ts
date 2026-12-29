@@ -704,6 +704,97 @@ class AICameraStudioEngine {
 
     return rendered ? renderer.canvas : null;
   }
+
+  /**
+   * Lightweight single-frame face landmark detection for Oratory Coach eye-contact tracking.
+   */
+  public detectSingleFrameFaceLandmarks(
+    video: HTMLVideoElement
+  ): NormalizedLandmark2D[] | null {
+    if (!video || video.readyState < 2) return null;
+    this.ensureFaceLandmarkerLoaded();
+    if (!this.faceLandmarker) return null;
+    try {
+      const tsMs = Math.max(this.lastFrameTimestamp + 1, Math.round(performance.now()));
+      this.lastFrameTimestamp = tsMs;
+      const result = this.faceLandmarker.detectForVideo(video, tsMs);
+      const raw = result.faceLandmarks?.[0];
+      if (!raw || raw.length < 264) return null;
+      return raw.map((p) => ({ x: p.x, y: p.y }));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Runs bundled offline MediaPipe SelfieSegmenter in IMAGE mode on a still photo
+   * and returns a transparent PNG cutout DataURL (or null if unavailable).
+   */
+  public async segmentStillImageToCutout(img: HTMLImageElement): Promise<string | null> {
+    if (typeof document === 'undefined' || !img || img.naturalWidth <= 0) return null;
+    let imageSegmenter: ImageSegmenter | null = null;
+    try {
+      const vision = await this.getVisionResolver('local');
+      imageSegmenter = await ImageSegmenter.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: SELFIE_SEGMENTER_MODELS[0],
+          delegate: 'CPU',
+        },
+        runningMode: 'IMAGE',
+        outputConfidenceMasks: true,
+        outputCategoryMask: false,
+      });
+
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(2, Math.round(img.naturalWidth * scale));
+      const h = Math.max(2, Math.round(img.naturalHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const result = imageSegmenter.segment(canvas);
+      const mask = result.confidenceMasks?.[0];
+      if (!mask) {
+        result.close();
+        return null;
+      }
+
+      const maskW = mask.width;
+      const maskH = mask.height;
+      const floats = mask.getAsFloat32Array();
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const pixels = imgData.data;
+
+      for (let y = 0; y < h; y++) {
+        const my = Math.min(maskH - 1, Math.floor((y / h) * maskH));
+        for (let x = 0; x < w; x++) {
+          const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
+          const conf = floats[my * maskW + mx] ?? 0;
+          // Smooth threshold edge (0.35..0.68) for clean cutout halo
+          const alpha = Math.max(0, Math.min(1, (conf - 0.35) / 0.33));
+          const idx = (y * w + x) * 4;
+          pixels[idx + 3] = Math.round(pixels[idx + 3] * alpha);
+        }
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+      result.close();
+      return canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    } finally {
+      try {
+        imageSegmenter?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export const aiCameraEngine = new AICameraStudioEngine();

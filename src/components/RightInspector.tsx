@@ -10,10 +10,13 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Bold,
   Brush,
   CheckCheck,
+  ClipboardPaste,
   Copy,
   Crop,
   Eraser,
@@ -21,6 +24,7 @@ import {
   EyeOff,
   Italic,
   Lock,
+  Paintbrush,
   Palette,
   Pipette,
   Play,
@@ -274,82 +278,263 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const renderLayerHeader = (l: SlideLayer) => (
-    <div className="p-3 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#0E1117]/70">
-      <div className="min-w-0">
-        <div className="text-[10px] uppercase tracking-wider text-[#D4A853] font-semibold">
-          {l.type === 'text'
-            ? 'Capa de Texto'
-            : l.type === 'shape'
-              ? 'Elemento Gráfico'
-              : 'Imagen Superpuesta'}
+    <div className="border-b border-white/[0.08] bg-[#0E1117]/70">
+      <div className="p-3 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-wider text-[#D4A853] font-semibold">
+            {l.type === 'text'
+              ? 'Capa de Texto'
+              : l.type === 'shape'
+                ? 'Elemento Gráfico'
+                : l.type === 'video'
+                  ? 'Video B-roll'
+                  : 'Imagen Superpuesta'}
+          </div>
+          <div className="text-[12px] font-medium text-[#F1F5F9] truncate">{l.name}</div>
         </div>
-        <div className="text-[12px] font-medium text-[#F1F5F9] truncate">{l.name}</div>
-      </div>
-      <div className="flex items-center gap-0.5 shrink-0">
-        <button
-          onClick={() => store.moveLayerOrder(l.id, 'up')}
-          title="Traer adelante"
-          className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
-        >
-          <ArrowUp className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => store.moveLayerOrder(l.id, 'down')}
-          title="Enviar atrás"
-          className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => store.updateLayer(l.id, { visible: !l.visible })}
-          title={l.visible ? 'Ocultar' : 'Mostrar'}
-          className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
-        >
-          {l.visible ? (
-            <Eye className="w-3.5 h-3.5" />
-          ) : (
-            <EyeOff className="w-3.5 h-3.5 text-[#D4A853]" />
-          )}
-        </button>
-        <button
-          onClick={() => store.updateLayer(l.id, { locked: !l.locked })}
-          title={l.locked ? 'Desbloquear' : 'Bloquear'}
-          className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
-        >
-          {l.locked ? (
-            <Lock className="w-3.5 h-3.5 text-[#D4A853]" />
-          ) : (
-            <Unlock className="w-3.5 h-3.5" />
-          )}
-        </button>
-        <button
-          onClick={() => store.duplicateLayer(l.id)}
-          title="Duplicar capa"
-          className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
-        >
-          <Copy className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => store.deleteLayer(l.id)}
-          title="Eliminar capa"
-          className="p-1.5 rounded hover:bg-red-500/20 text-[#94A3B8] hover:text-red-400"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-        {onCloseMobile && (
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Cerrar inspector"
-            title="Cerrar inspector"
-            className="lg:hidden p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+            onClick={() => store.moveLayerOrder(l.id, 'up')}
+            title="Traer adelante"
+            className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
           >
-            <X className="w-3.5 h-3.5" />
+            <ArrowUp className="w-3.5 h-3.5" />
           </button>
-        )}
+          <button
+            onClick={() => store.moveLayerOrder(l.id, 'down')}
+            title="Enviar atrás"
+            className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => store.updateLayer(l.id, { visible: !l.visible })}
+            title={l.visible ? 'Ocultar' : 'Mostrar'}
+            className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+          >
+            {l.visible ? (
+              <Eye className="w-3.5 h-3.5" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-[#D4A853]" />
+            )}
+          </button>
+          <button
+            onClick={() => store.updateLayer(l.id, { locked: !l.locked })}
+            title={l.locked ? 'Desbloquear' : 'Bloquear'}
+            className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+          >
+            {l.locked ? (
+              <Lock className="w-3.5 h-3.5 text-[#D4A853]" />
+            ) : (
+              <Unlock className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <button
+            onClick={() => store.duplicateLayer(l.id)}
+            title="Duplicar capa"
+            className="p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => store.deleteLayer(l.id)}
+            title="Eliminar capa"
+            className="p-1.5 rounded hover:bg-red-500/20 text-[#94A3B8] hover:text-red-400"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Cerrar inspector"
+              title="Cerrar inspector"
+              className="lg:hidden p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {(l.type === 'text' || l.type === 'shape') && (
+        <div className="px-3 pb-2.5 flex items-center gap-1.5">
+          <button
+            id="btn-copy-layer-style"
+            type="button"
+            onClick={() => {
+              if (store.copySelectedLayerStyle()) {
+                onNotify('Estilo copiado (Ctrl+Alt+V para pegar)', 'info');
+              }
+            }}
+            className="flex-1 h-7 rounded-md bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[10.5px] font-medium text-[#CBD5E1] hover:text-white inline-flex items-center justify-center gap-1 transition"
+          >
+            <Paintbrush className="w-3 h-3 text-[#D4A853]" />
+            <span>Copiar estilo</span>
+          </button>
+          <button
+            id="btn-paste-layer-style"
+            type="button"
+            disabled={!store.copiedLayerStyle || store.copiedLayerStyle.kind !== l.type}
+            onClick={() => {
+              const applied = store.pasteStyleToSelectedLayers();
+              if (applied > 0) {
+                onNotify('Estilo aplicado a la capa', 'success');
+              } else {
+                onNotify('Estilo no compatible con esta capa', 'info');
+              }
+            }}
+            className="flex-1 h-7 rounded-md bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[10.5px] font-medium text-[#7DD3FC] inline-flex items-center justify-center gap-1 transition disabled:opacity-35 disabled:pointer-events-none"
+          >
+            <ClipboardPaste className="w-3 h-3" />
+            <span>Pegar estilo</span>
+          </button>
+        </div>
+      )}
     </div>
   );
+
+  // --- MULTI-LAYER BATCH INSPECTOR (Option 8) ---
+  if (store.selectedLayerIds.length > 1) {
+    const alignItems: Array<{ id: LayerAlignment; title: string; icon: React.ReactNode }> = [
+      { id: 'left', title: 'Alinear izquierda (conjunto)', icon: <AlignStartVertical className="w-3.5 h-3.5" /> },
+      { id: 'center-h', title: 'Centrar horizontal', icon: <AlignCenterVertical className="w-3.5 h-3.5" /> },
+      { id: 'right', title: 'Alinear derecha', icon: <AlignEndVertical className="w-3.5 h-3.5" /> },
+      { id: 'top', title: 'Alinear arriba', icon: <AlignStartHorizontal className="w-3.5 h-3.5" /> },
+      { id: 'center-v', title: 'Centrar vertical', icon: <AlignCenterHorizontal className="w-3.5 h-3.5" /> },
+      { id: 'bottom', title: 'Alinear abajo', icon: <AlignEndHorizontal className="w-3.5 h-3.5" /> },
+    ];
+    return (
+      <aside className="h-full w-[296px] lg:w-[280px] xl:w-[308px] shrink-0 bg-[#11141A] border-l border-white/[0.08] flex flex-col min-h-0">
+        <div className="p-3 border-b border-white/[0.08] bg-[#0E1117]/70 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-[#D4A853] font-semibold">
+              Edición en lote
+            </div>
+            <div className="text-[12.5px] font-semibold text-white">
+              Selección múltiple ({store.selectedLayerIds.length} capas)
+            </div>
+          </div>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="lg:hidden p-1.5 rounded hover:bg-white/[0.07] text-[#94A3B8] hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Alineación del grupo
+            </div>
+            <div className="grid grid-cols-6 gap-1">
+              {alignItems.map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={() => store.alignSelectedLayers(it.id)}
+                  title={it.title}
+                  className="h-8 rounded bg-[#181C24] hover:bg-[#202632] border border-white/[0.06] flex items-center justify-center text-[#94A3B8] hover:text-[#D4A853]"
+                >
+                  {it.icon}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Desplazar grupo (±10 px)
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() => store.moveSelectedLayersBy(-10, 0)}
+                className="h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[#E2E8F0] flex items-center justify-center"
+                title="Izquierda 10px"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => store.moveSelectedLayersBy(0, -10)}
+                className="h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[#E2E8F0] flex items-center justify-center"
+                title="Arriba 10px"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => store.moveSelectedLayersBy(0, 10)}
+                className="h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[#E2E8F0] flex items-center justify-center"
+                title="Abajo 10px"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => store.moveSelectedLayersBy(10, 0)}
+                className="h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[#E2E8F0] flex items-center justify-center"
+                title="Derecha 10px"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {store.copiedLayerStyle && (
+            <button
+              type="button"
+              onClick={() => {
+                const n = store.pasteStyleToSelectedLayers();
+                onNotify(
+                  n > 0
+                    ? `Estilo aplicado a ${n} ${n === 1 ? 'capa' : 'capas'}`
+                    : 'Ninguna capa compatible con el estilo copiado',
+                  n > 0 ? 'success' : 'info'
+                );
+              }}
+              className="w-full h-9 rounded-lg bg-[#38BDF8]/15 hover:bg-[#38BDF8]/25 border border-[#38BDF8]/40 text-[11.5px] font-semibold text-[#7DD3FC] inline-flex items-center justify-center gap-1.5 transition"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Pegar estilo copiado ({store.copiedLayerStyle.kind})</span>
+            </button>
+          )}
+
+          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={store.duplicateSelectedLayers}
+              className="h-9 rounded-lg bg-[#181C24] hover:bg-[#202632] border border-white/[0.09] text-[11.5px] font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1.5"
+            >
+              <Copy className="w-3.5 h-3.5 text-[#D4A853]" />
+              <span>Duplicar</span>
+            </button>
+            <button
+              type="button"
+              onClick={store.deleteSelectedLayers}
+              className="h-9 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11.5px] font-medium text-red-300 inline-flex items-center justify-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Eliminar</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => store.setSelectedLayerId(null)}
+            className="w-full h-8 rounded-lg bg-transparent hover:bg-white/[0.05] border border-white/[0.08] text-[11px] text-[#94A3B8] hover:text-white"
+          >
+            Deseleccionar
+          </button>
+        </div>
+      </aside>
+    );
+  }
 
   // --- TEXT LAYER INSPECTOR ---
   if (layer && layer.type === 'text') {

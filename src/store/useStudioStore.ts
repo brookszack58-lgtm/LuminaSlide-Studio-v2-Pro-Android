@@ -18,8 +18,16 @@ import {
   type SlideLayer,
   type TextLayer,
   type TransitionType,
+  type SlideVoiceoverMeta,
 } from '../types/studio';
 import { createDefaultTextLayer, createDemoProject } from '../data/demoProject';
+import {
+  buildStylePatchForLayer,
+  computeMultiAlignPatches,
+  computeMultiNudgePatches,
+  extractLayerStyle,
+  type CopiedLayerStyle,
+} from '../utils/editorProUtils';
 import {
   loadAISettings,
   loadProjectFromIDB,
@@ -43,7 +51,40 @@ export function useStudioStore() {
   const [project, setProject] = useState<ProjectData>(() => createDemoProject());
   const [hydrated, setHydrated] = useState(false);
   const [activeSlideId, setActiveSlideId] = useState<string>('');
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [selectedLayerId, setSelectedLayerIdRaw] = useState<string | null>(null);
+  const [selectedLayerIds, setSelectedLayerIdsRaw] = useState<string[]>([]);
+  const [copiedLayerStyle, setCopiedLayerStyle] = useState<CopiedLayerStyle | null>(null);
+  const [editorViewMode, setEditorViewMode] = useState<'canvas' | 'storyboard'>('canvas');
+
+  const setSelectedLayerId = useCallback((id: string | null) => {
+    setSelectedLayerIdRaw(id);
+    setSelectedLayerIdsRaw(id ? [id] : []);
+  }, []);
+
+  const setSelectedLayerIds = useCallback((ids: string[]) => {
+    const uniq = Array.from(new Set(ids.filter(Boolean)));
+    setSelectedLayerIdsRaw(uniq);
+    setSelectedLayerIdRaw(uniq.length > 0 ? uniq[uniq.length - 1] : null);
+  }, []);
+
+  const selectLayer = useCallback((id: string | null, additive = false) => {
+    if (!id) {
+      setSelectedLayerIdsRaw([]);
+      setSelectedLayerIdRaw(null);
+      return;
+    }
+    if (!additive) {
+      setSelectedLayerIdsRaw([id]);
+      setSelectedLayerIdRaw(id);
+      return;
+    }
+    setSelectedLayerIdsRaw((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      setSelectedLayerIdRaw(next.length > 0 ? next[next.length - 1] : null);
+      return next;
+    });
+  }, []);
+
   const [activeTool, setActiveTool] = useState<ActiveTool>('select');
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [cloneSource, setCloneSource] = useState<{ x: number; y: number } | null>(null);
@@ -1228,6 +1269,100 @@ export function useStudioStore() {
     [eyedropperCallback, selectedLayer, updateLayer]
   );
 
+  const setSlideVoiceover = useCallback(
+    (slideId: string, voiceover: SlideVoiceoverMeta | undefined) => {
+      updateSlide(slideId, (s) => ({ ...s, voiceover }));
+    },
+    [updateSlide]
+  );
+
+  const moveSelectedLayersBy = useCallback(
+    (dx: number, dy: number) => {
+      if (selectedLayerIds.length === 0) return;
+      updateActiveSlide((s) => {
+        const patches = computeMultiNudgePatches(s.layers, selectedLayerIds, dx, dy);
+        return {
+          ...s,
+          layers: s.layers.map((l) =>
+            patches[l.id] ? ({ ...l, ...patches[l.id] } as SlideLayer) : l
+          ),
+        };
+      }, 'multi-nudge');
+    },
+    [selectedLayerIds, updateActiveSlide]
+  );
+
+  const alignSelectedLayers = useCallback(
+    (alignment: LayerAlignment) => {
+      if (selectedLayerIds.length === 0) return;
+      updateActiveSlide((s) => {
+        const patches = computeMultiAlignPatches(s.layers, selectedLayerIds, alignment);
+        return {
+          ...s,
+          layers: s.layers.map((l) =>
+            patches[l.id] ? ({ ...l, ...patches[l.id] } as SlideLayer) : l
+          ),
+        };
+      });
+    },
+    [selectedLayerIds, updateActiveSlide]
+  );
+
+  const deleteSelectedLayers = useCallback(() => {
+    if (selectedLayerIds.length === 0) return;
+    const idSet = new Set(selectedLayerIds);
+    updateActiveSlide((s) => ({
+      ...s,
+      layers: s.layers.filter((l) => !idSet.has(l.id)),
+    }));
+    setSelectedLayerId(null);
+  }, [selectedLayerIds, updateActiveSlide, setSelectedLayerId]);
+
+  const duplicateSelectedLayers = useCallback(() => {
+    if (!activeSlide || selectedLayerIds.length === 0) return;
+    const idSet = new Set(selectedLayerIds);
+    const copies = activeSlide.layers
+      .filter((l) => idSet.has(l.id))
+      .map(
+        (orig): SlideLayer => ({
+          ...JSON.parse(JSON.stringify(orig)),
+          id: createId(orig.type),
+          name: `${orig.name} (Copia)`,
+          x: orig.x + 28,
+          y: orig.y + 28,
+        })
+      );
+    if (copies.length === 0) return;
+    updateActiveSlide((s) => ({ ...s, layers: [...s.layers, ...copies] }));
+    setSelectedLayerIds(copies.map((c) => c.id));
+  }, [activeSlide, selectedLayerIds, updateActiveSlide, setSelectedLayerIds]);
+
+  const copySelectedLayerStyle = useCallback((): boolean => {
+    if (!selectedLayer) return false;
+    const st = extractLayerStyle(selectedLayer);
+    if (!st) return false;
+    setCopiedLayerStyle(st);
+    return true;
+  }, [selectedLayer]);
+
+  const pasteStyleToSelectedLayers = useCallback((): number => {
+    if (!copiedLayerStyle || !activeSlide || selectedLayerIds.length === 0) return 0;
+    const idSet = new Set(selectedLayerIds);
+    const eligibleCount = activeSlide.layers.filter(
+      (l) => idSet.has(l.id) && !l.locked && buildStylePatchForLayer(l, copiedLayerStyle) !== null
+    ).length;
+    if (eligibleCount === 0) return 0;
+    updateActiveSlide((s) => ({
+      ...s,
+      layers: s.layers.map((l) => {
+        if (!idSet.has(l.id) || l.locked) return l;
+        const patch = buildStylePatchForLayer(l, copiedLayerStyle);
+        return patch ? ({ ...l, ...patch } as SlideLayer) : l;
+      }),
+    }));
+    return eligibleCount;
+  }, [copiedLayerStyle, activeSlide, selectedLayerIds, updateActiveSlide]);
+
   return {
     project,
     hydrated,
@@ -1241,7 +1376,15 @@ export function useStudioStore() {
     },
     selectedLayerId,
     setSelectedLayerId,
+    selectedLayerIds,
+    setSelectedLayerIds,
+    selectLayer,
     selectedLayer,
+    copiedLayerStyle,
+    copySelectedLayerStyle,
+    pasteStyleToSelectedLayers,
+    editorViewMode,
+    setEditorViewMode,
     activeTool,
     setActiveTool,
     zoomMode,
@@ -1290,6 +1433,7 @@ export function useStudioStore() {
     duplicateSlide,
     deleteSlide,
     reorderSlides,
+    setSlideVoiceover,
     addTextLayer,
     addShapeLayer,
     addImageOverlayLayer,
@@ -1298,6 +1442,10 @@ export function useStudioStore() {
     applyAnimatedBackdropToAllSlides,
     updateLayer,
     alignLayer,
+    alignSelectedLayers,
+    moveSelectedLayersBy,
+    deleteSelectedLayers,
+    duplicateSelectedLayers,
     deleteLayer,
     duplicateLayer,
     moveLayerOrder,

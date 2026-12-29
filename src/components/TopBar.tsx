@@ -19,6 +19,7 @@ import {
   History,
   ImagePlus,
   Layers,
+  LayoutGrid,
   LayoutTemplate,
   List,
   Loader2,
@@ -41,6 +42,7 @@ import {
   ScanText,
   Settings2,
   Shapes,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
@@ -57,7 +59,7 @@ import {
   Video,
 } from 'lucide-react';
 import type { StudioStore } from '../store/useStudioStore';
-import type { ActiveTool, ShapeKind, TextRole } from '../types/studio';
+import type { ActiveTool, SafeZoneGuideMode, ShapeKind, TextRole } from '../types/studio';
 
 interface TopBarProps {
   store: StudioStore;
@@ -71,6 +73,7 @@ interface TopBarProps {
   onOpenRehearsalCoach: () => void;
   onOpenSnapshots: () => void;
   onOpenRemoteCameraSender?: () => void;
+  onOpenThumbnailStudio?: () => void;
   onQuickImportFiles: (files: FileList) => void;
   onImportOverlayImage: (file: File) => void;
   onImportVideoLayer?: (file: File) => void;
@@ -91,6 +94,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenRehearsalCoach,
   onOpenSnapshots,
   onOpenRemoteCameraSender,
+  onOpenThumbnailStudio,
   onQuickImportFiles,
   onImportOverlayImage,
   onImportVideoLayer,
@@ -542,6 +546,72 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Snapshots, AI Settings, Rehearsal Coach, Present Live, Export, Mobile Inspector */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Storyboard, Safe-Zone Guide & Thumbnail Studio (v2.8.0) */}
+        <button
+          id="btn-toggle-storyboard"
+          type="button"
+          onClick={() =>
+            store.setEditorViewMode(
+              store.editorViewMode === 'storyboard' ? 'canvas' : 'storyboard'
+            )
+          }
+          title={
+            store.editorViewMode === 'storyboard'
+              ? 'Volver al lienzo editor'
+              : 'Vista Storyboard (cuadrícula de láminas)'
+          }
+          className={`studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap transition ${
+            store.editorViewMode === 'storyboard'
+              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+              : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1] hover:text-white'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5" />
+          <span className="hidden 2xl:inline">Storyboard</span>
+        </button>
+
+        <button
+          id="btn-safe-zone-guide"
+          type="button"
+          onClick={() => {
+            const curr: SafeZoneGuideMode = store.project.safeZoneGuide || 'none';
+            const next: SafeZoneGuideMode =
+              curr === 'none' ? 'reels-9-16' : curr === 'reels-9-16' ? 'youtube-16-9' : 'none';
+            store.updateProjectMeta({ safeZoneGuide: next });
+          }}
+          title="Guías de zona segura no exportables (Reels/TikTok 9:16 y YouTube 16:9)"
+          className={`studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[10.5px] font-semibold whitespace-nowrap transition ${
+            store.project.safeZoneGuide === 'reels-9-16'
+              ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
+              : store.project.safeZoneGuide === 'youtube-16-9'
+                ? 'bg-[#38BDF8]/20 border-[#38BDF8]/55 text-[#7DD3FC]'
+                : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#94A3B8] hover:text-white'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>
+            {store.project.safeZoneGuide === 'reels-9-16'
+              ? '9:16'
+              : store.project.safeZoneGuide === 'youtube-16-9'
+                ? 'YT'
+                : 'Guía'}
+          </span>
+        </button>
+
+        {onOpenThumbnailStudio && (
+          <button
+            id="btn-thumbnail-studio"
+            type="button"
+            disabled={!hasSlides}
+            onClick={onOpenThumbnailStudio}
+            title="Estudio de Miniaturas y Portadas (16:9 YouTube & 9:16 Reels)"
+            className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
+            <span className="hidden lg:inline">Portadas</span>
+          </button>
+        )}
+
         <button
           id="btn-snapshots"
           onClick={onOpenSnapshots}
