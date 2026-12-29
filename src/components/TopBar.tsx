@@ -29,6 +29,7 @@ import {
   MessageSquare,
   Mic,
   Minus,
+  MoreHorizontal,
   MousePointer2,
   PanelLeft,
   PanelRight,
@@ -57,6 +58,7 @@ import {
   Upload,
   UserSquare2,
   Video,
+  X,
 } from 'lucide-react';
 import type { StudioStore } from '../store/useStudioStore';
 import type { ActiveTool, SafeZoneGuideMode, ShapeKind, TextRole } from '../types/studio';
@@ -103,6 +105,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleMobileRight,
 }) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(store.project.name);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -148,8 +151,16 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
+  const cycleSafeZone = () => {
+    const curr: SafeZoneGuideMode = store.project.safeZoneGuide || 'none';
+    const next: SafeZoneGuideMode =
+      curr === 'none' ? 'reels-9-16' : curr === 'reels-9-16' ? 'youtube-16-9' : 'none';
+    store.updateProjectMeta({ safeZoneGuide: next });
+  };
+
   return (
-    <header className="h-[54px] shrink-0 bg-[#11141A] border-b border-white/[0.08] px-3 flex items-center justify-between gap-2 z-30">
+    <div className="shrink-0 z-30">
+      <header className="h-[54px] bg-[#11141A] border-b border-white/[0.08] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2">
       <input
         ref={importInputRef}
         type="file"
@@ -278,7 +289,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="btn-topbar-templates"
             type="button"
             onClick={() => onOpenSlideCreator('templates')}
-            className="studio-btn inline-flex items-center gap-1 h-8 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/30 text-[11px] font-medium text-[#F3CF86] shrink-0 whitespace-nowrap"
+            className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/30 text-[11px] font-medium text-[#F3CF86] shrink-0 whitespace-nowrap"
             title="Plantillas editoriales 1 clic y convertidor Notas → Láminas"
           >
             <LayoutTemplate className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
@@ -287,9 +298,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Center: Studio Tools + OCR + Compare + Add + Zoom */}
+      {/* Center: Studio Tools + OCR + Compare + Add + Undo/Redo + Zoom */}
       <div className="flex items-center gap-1 shrink-0">
-        <div className="hidden md:flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+        <div className="hidden lg:flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
           {tools.map((t) => {
             const active = store.activeTool === t.id;
             const disabled = !hasSlides && t.id !== 'select';
@@ -321,10 +332,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           disabled={!hasSlides}
           onClick={onOpenOcrSurgery}
           title="Cirugía NotebookLM — Detectar y limpiar texto incrustado en 1 clic (OCR local)"
-          className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#E3BA68] shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+          className="studio-btn hidden lg:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#E3BA68] shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
         >
           <ScanText className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden lg:inline">OCR</span>
+          <span>OCR</span>
           <span className="hidden 2xl:inline">Cirugía</span>
         </button>
 
@@ -334,7 +345,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           disabled={!hasSlides}
           onClick={() => store.setCompareSplitMode((v) => !v)}
           title="Comparar Antes / Después (Tecla \)"
-          className={`studio-btn hidden md:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none ${
+          className={`studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none ${
             store.compareSplitMode
               ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#38BDF8]'
               : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1]'
@@ -348,7 +359,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="relative">
           <button
             id="btn-add-layer"
-            onClick={() => setAddMenuOpen((v) => !v)}
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setAddMenuOpen((v) => !v);
+            }}
             className="studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#F1F5F9] whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
@@ -359,7 +373,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {addMenuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setAddMenuOpen(false)} />
-              <div className="absolute left-0 top-[calc(100%+6px)] w-72 max-h-[78vh] overflow-y-auto bg-[#141820] border border-white/[0.12] rounded-xl shadow-2xl p-1.5 z-50">
+              <div className="fixed left-2 right-2 top-[58px] max-h-[calc(100dvh-70px)] sm:absolute sm:left-0 sm:right-auto sm:top-[calc(100%+6px)] sm:w-72 sm:max-h-[78vh] overflow-y-auto bg-[#141820] border border-white/[0.12] rounded-xl shadow-2xl p-1.5 z-50">
                 <button
                   id="btn-add-docs"
                   onClick={() => {
@@ -465,13 +479,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        {/* Undo / Redo */}
-        <div className="hidden sm:flex items-center gap-0.5">
+        {/* Undo / Redo — always reachable on phone, tablet & desktop */}
+        <div className="inline-flex items-center gap-0.5">
           <button
             onClick={store.undo}
             disabled={!store.canUndo}
             title="Deshacer (Ctrl+Z)"
-            className="studio-btn w-7 h-7 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
+            aria-label="Deshacer"
+            className="studio-btn w-8 h-8 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -479,13 +494,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={store.redo}
             disabled={!store.canRedo}
             title="Rehacer (Ctrl+Y)"
-            className="studio-btn w-7 h-7 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
+            aria-label="Rehacer"
+            className="studio-btn w-8 h-8 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Zoom & Guides */}
+        {/* Zoom & Guides (Desktop) */}
         <div className="hidden xl:flex items-center gap-0.5 bg-[#090B0E] px-1 py-0.5 rounded-lg border border-white/[0.08]">
           <button
             onClick={() => stepZoom(-0.1)}
@@ -544,9 +560,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Snapshots, AI Settings, Rehearsal Coach, Present Live, Export, Mobile Inspector */}
+      {/* Right: Studio Secondary Actions (lg+), Primary Live/Export, More Menu & Mobile Inspector */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-        {/* Storyboard, Safe-Zone Guide & Thumbnail Studio (v2.8.0) */}
+        {/* Desktop quick controls (also available inside #menu-topbar-more & mobile quick strip) */}
         <button
           id="btn-toggle-storyboard"
           type="button"
@@ -560,7 +576,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               ? 'Volver al lienzo editor'
               : 'Vista Storyboard (cuadrícula de láminas)'
           }
-          className={`studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap transition ${
+          className={`studio-btn hidden lg:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap transition ${
             store.editorViewMode === 'storyboard'
               ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
               : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1] hover:text-white'
@@ -573,14 +589,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           id="btn-safe-zone-guide"
           type="button"
-          onClick={() => {
-            const curr: SafeZoneGuideMode = store.project.safeZoneGuide || 'none';
-            const next: SafeZoneGuideMode =
-              curr === 'none' ? 'reels-9-16' : curr === 'reels-9-16' ? 'youtube-16-9' : 'none';
-            store.updateProjectMeta({ safeZoneGuide: next });
-          }}
+          onClick={cycleSafeZone}
           title="Guías de zona segura no exportables (Reels/TikTok 9:16 y YouTube 16:9)"
-          className={`studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[10.5px] font-semibold whitespace-nowrap transition ${
+          className={`studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[10.5px] font-semibold whitespace-nowrap transition ${
             store.project.safeZoneGuide === 'reels-9-16'
               ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
               : store.project.safeZoneGuide === 'youtube-16-9'
@@ -605,10 +616,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             disabled={!hasSlides}
             onClick={onOpenThumbnailStudio}
             title="Estudio de Miniaturas y Portadas (16:9 YouTube & 9:16 Reels)"
-            className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+            className="studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span className="hidden lg:inline">Portadas</span>
+            <span>Portadas</span>
           </button>
         )}
 
@@ -616,7 +627,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           id="btn-snapshots"
           onClick={onOpenSnapshots}
           title="Historial de versiones (Snapshots)"
-          className="studio-btn hidden md:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
+          className="studio-btn hidden xl:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
         >
           <History className="w-3.5 h-3.5" />
         </button>
@@ -625,7 +636,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           id="btn-ai-settings"
           onClick={onOpenAISettings}
           title="Configuración IA opcional"
-          className="studio-btn hidden md:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
+          className="studio-btn hidden xl:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
         >
           <Settings2 className="w-3.5 h-3.5" />
         </button>
@@ -637,10 +648,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenRemoteCameraSender}
             title="Usar este teléfono como cámara remota HD (Wi-Fi QR)"
             aria-label="Cámara Remota"
-            className="studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap"
+            className="studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap"
           >
             <Smartphone className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span className="hidden sm:inline">Cám. Remota</span>
+            <span>Cám. Remota</span>
           </button>
         )}
 
@@ -649,19 +660,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           disabled={!hasSlides}
           onClick={onOpenRehearsalCoach}
           title="Modo Ensayo con Coach de Voz (PPM y muletillas)"
-          className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#E2E8F0] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+          className="studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#E2E8F0] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
         >
           <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
-          <span className="hidden lg:inline">Ensayar</span>
+          <span>Ensayar</span>
         </button>
 
+        {/* Primary Actions */}
         <button
           id="btn-present-live"
           disabled={!hasSlides}
           onClick={onOpenLivePresentation}
           title="Presentar en vivo"
           aria-label="En Vivo"
-          className="studio-btn inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md bg-[#10B981] hover:bg-[#12CC8E] text-[#051812] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+          className="studio-btn inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 rounded-md bg-[#10B981] hover:bg-[#12CC8E] text-[#051812] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
         >
           <Play className="w-3.5 h-3.5 fill-current" />
           <span className="hidden sm:inline">En Vivo</span>
@@ -673,11 +685,316 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenExportModal}
           title="Exportar presentación"
           aria-label="Exportar"
-          className="studio-btn inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+          className="studio-btn inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 rounded-md bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
         >
           <Download className="w-3.5 h-3.5 stroke-[2.4]" />
           <span className="hidden sm:inline">Exportar</span>
         </button>
+
+        {/* Unified More Menu (guarantees every tool is reachable on phone & tablet) */}
+        <div className="relative xl:hidden">
+          <button
+            id="btn-topbar-more"
+            type="button"
+            onClick={() => {
+              setAddMenuOpen(false);
+              setMoreMenuOpen((v) => !v);
+            }}
+            title="Más herramientas y ajustes"
+            aria-label="Más herramientas"
+            className={`studio-btn w-8 h-8 rounded-md border flex items-center justify-center shrink-0 ${
+              moreMenuOpen
+                ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F3CF86]'
+                : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1]'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+
+          {moreMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setMoreMenuOpen(false)} />
+              <div
+                id="menu-topbar-more"
+                className="fixed left-2 right-2 top-[58px] max-h-[calc(100dvh-70px)] overflow-y-auto sm:left-auto sm:right-3 sm:w-[340px] rounded-2xl bg-[#141820] border border-white/[0.12] shadow-2xl p-3 z-50 space-y-3"
+              >
+                <div className="flex items-center justify-between pb-1.5 border-b border-white/[0.08]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                    Herramientas del Estudio
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMoreMenuOpen(false)}
+                    className="w-7 h-7 rounded-lg bg-[#181C24] text-[#94A3B8] hover:text-white flex items-center justify-center"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* 1. Herramientas de lienzo */}
+                <section className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Herramientas de lienzo
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {tools.map((t) => {
+                      const active = store.activeTool === t.id;
+                      const disabled = !hasSlides && t.id !== 'select';
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            store.setActiveTool(t.id);
+                            if (t.id !== 'select') store.setSelectedLayerId(null);
+                            setMoreMenuOpen(false);
+                          }}
+                          className={`h-9 px-2 rounded-lg border text-[10.5px] font-medium flex items-center justify-center gap-1 disabled:opacity-35 ${
+                            active
+                              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                              : 'bg-[#181C24] text-[#E2E8F0] border-white/[0.07]'
+                          }`}
+                        >
+                          {t.icon}
+                          <span className="truncate">{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 2. Vista y Guías */}
+                <section className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Vista y Guías
+                  </div>
+                  <div className="flex items-center gap-1.5 bg-[#090B0E] p-1 rounded-lg border border-white/[0.07]">
+                    <button
+                      type="button"
+                      onClick={() => stepZoom(-0.1)}
+                      className="h-8 w-9 rounded-md bg-[#181C24] text-[#E2E8F0] flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => store.setZoomMode('fit')}
+                      className="flex-1 h-8 rounded-md bg-[#181C24] text-[11px] font-medium text-[#E2E8F0]"
+                    >
+                      Zoom: {zoomDisplay}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepZoom(0.1)}
+                      className="h-8 w-9 rounded-md bg-[#181C24] text-[#E2E8F0] flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        store.updateProjectMeta({ showThirdsGrid: !store.project.showThirdsGrid })
+                      }
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                        store.project.showThirdsGrid
+                          ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F3CF86]'
+                          : 'bg-[#181C24] border-white/[0.07] text-[#CBD5E1]'
+                      }`}
+                    >
+                      <Grid3x3 className="w-3.5 h-3.5" />
+                      <span>Tercios</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        store.updateProjectMeta({ snapToGuides: !store.project.snapToGuides })
+                      }
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                        store.project.snapToGuides
+                          ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#7DD3FC]'
+                          : 'bg-[#181C24] border-white/[0.07] text-[#CBD5E1]'
+                      }`}
+                    >
+                      <Magnet className="w-3.5 h-3.5" />
+                      <span>Imanes</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasSlides}
+                      onClick={() => {
+                        store.setCompareSplitMode((v) => !v);
+                        setMoreMenuOpen(false);
+                      }}
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-35 ${
+                        store.compareSplitMode
+                          ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#7DD3FC]'
+                          : 'bg-[#181C24] border-white/[0.07] text-[#CBD5E1]'
+                      }`}
+                    >
+                      <Columns2 className="w-3.5 h-3.5" />
+                      <span>Antes/Después</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cycleSafeZone}
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                        store.project.safeZoneGuide === 'reels-9-16'
+                          ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
+                          : store.project.safeZoneGuide === 'youtube-16-9'
+                            ? 'bg-[#38BDF8]/20 border-[#38BDF8]/55 text-[#7DD3FC]'
+                            : 'bg-[#181C24] border-white/[0.07] text-[#CBD5E1]'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {store.project.safeZoneGuide === 'reels-9-16'
+                          ? 'Guía 9:16'
+                          : store.project.safeZoneGuide === 'youtube-16-9'
+                            ? 'Guía YT'
+                            : 'Sin guía'}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* 3. Estudio y Producción */}
+                <section className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Estudio y Producción
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {onOpenSlideCreator && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onOpenSlideCreator('templates');
+                        }}
+                        className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-[#D4A853]/30 text-[11px] font-medium text-[#F3CF86] inline-flex items-center gap-1.5"
+                      >
+                        <LayoutTemplate className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>Plantillas</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!hasSlides}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenOcrSurgery();
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-[#D4A853]/30 text-[11px] font-medium text-[#E3BA68] inline-flex items-center gap-1.5 disabled:opacity-35"
+                    >
+                      <ScanText className="w-3.5 h-3.5" />
+                      <span>Cirugía OCR</span>
+                    </button>
+                    {onOpenThumbnailStudio && (
+                      <button
+                        type="button"
+                        disabled={!hasSlides}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onOpenThumbnailStudio();
+                        }}
+                        className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-white/[0.08] text-[11px] font-medium text-[#F3CF86] inline-flex items-center gap-1.5 disabled:opacity-35"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>Portadas</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!hasSlides}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenRehearsalCoach();
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-white/[0.08] text-[11px] font-medium text-[#7DD3FC] inline-flex items-center gap-1.5 disabled:opacity-35"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Ensayar IA</span>
+                    </button>
+                    {onOpenRemoteCameraSender && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onOpenRemoteCameraSender();
+                        }}
+                        className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-white/[0.08] text-[11px] font-medium text-[#F3CF86] inline-flex items-center gap-1.5"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>Cám. Remota</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        store.setEditorViewMode(
+                          store.editorViewMode === 'storyboard' ? 'canvas' : 'storyboard'
+                        );
+                        setMoreMenuOpen(false);
+                      }}
+                      className={`h-9 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                        store.editorViewMode === 'storyboard'
+                          ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                          : 'bg-[#181C24] border-white/[0.08] text-[#E2E8F0]'
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>Storyboard</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* 4. Proyecto */}
+                <section className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Proyecto ({store.saveStatus === 'guardando' ? 'Guardando…' : 'Guardado local'})
+                  </div>
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitTitle();
+                    }}
+                    placeholder="Nombre del proyecto"
+                    className="w-full h-9 px-2.5 rounded-lg bg-[#090B0E] border border-white/[0.1] text-[12px] text-white outline-none focus:border-[#D4A853]"
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenSnapshots();
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-white/[0.08] text-[11px] font-medium text-[#CBD5E1] inline-flex items-center gap-1.5"
+                    >
+                      <History className="w-3.5 h-3.5 text-[#D4A853]" />
+                      <span>Snapshots</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenAISettings();
+                      }}
+                      className="h-9 px-2.5 rounded-lg bg-[#181C24] border border-white/[0.08] text-[11px] font-medium text-[#CBD5E1] inline-flex items-center gap-1.5"
+                    >
+                      <Settings2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      <span>Ajustes IA</span>
+                    </button>
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+        </div>
 
         {onToggleMobileRight && (
           <button
@@ -695,6 +1012,130 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
       </div>
-    </header>
+      </header>
+
+      {/* Slim Touch Quick Strip for Phones & Tablets (<lg) */}
+      <div className="lg:hidden h-[40px] bg-[#0D1016] border-b border-white/[0.07] px-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <button
+          type="button"
+          onClick={() => store.setActiveTool('select')}
+          className={`h-7 px-2.5 rounded-md border text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 ${
+            store.activeTool === 'select'
+              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+              : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.07]'
+          }`}
+        >
+          <MousePointer2 className="w-3 h-3" />
+          <span>Sel.</span>
+        </button>
+        <button
+          type="button"
+          disabled={!hasSlides}
+          onClick={() => {
+            store.setActiveTool('smart-patch-rect');
+            store.setSelectedLayerId(null);
+          }}
+          className={`h-7 px-2.5 rounded-md border text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-35 ${
+            store.activeTool === 'smart-patch-rect'
+              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+              : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.07]'
+          }`}
+        >
+          <Eraser className="w-3 h-3" />
+          <span>Parche</span>
+        </button>
+        <button
+          type="button"
+          disabled={!hasSlides}
+          onClick={() => {
+            store.setActiveTool('smart-patch-brush');
+            store.setSelectedLayerId(null);
+          }}
+          className={`h-7 px-2.5 rounded-md border text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-35 ${
+            store.activeTool === 'smart-patch-brush'
+              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+              : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.07]'
+          }`}
+        >
+          <Brush className="w-3 h-3" />
+          <span>Pincel</span>
+        </button>
+        <button
+          type="button"
+          disabled={!hasSlides}
+          onClick={onOpenOcrSurgery}
+          className="h-7 px-2.5 rounded-md bg-[#181C24] border border-[#D4A853]/35 text-[10.5px] font-medium text-[#E3BA68] inline-flex items-center gap-1 shrink-0 disabled:opacity-35"
+        >
+          <ScanText className="w-3 h-3" />
+          <span>OCR</span>
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            store.setEditorViewMode(
+              store.editorViewMode === 'storyboard' ? 'canvas' : 'storyboard'
+            )
+          }
+          className={`h-7 px-2.5 rounded-md border text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 ${
+            store.editorViewMode === 'storyboard'
+              ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+              : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.07]'
+          }`}
+        >
+          <LayoutGrid className="w-3 h-3" />
+          <span>Storyboard</span>
+        </button>
+        <button
+          type="button"
+          onClick={cycleSafeZone}
+          className={`h-7 px-2.5 rounded-md border text-[10.5px] font-semibold inline-flex items-center gap-1 shrink-0 ${
+            store.project.safeZoneGuide === 'reels-9-16'
+              ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
+              : store.project.safeZoneGuide === 'youtube-16-9'
+                ? 'bg-[#38BDF8]/20 border-[#38BDF8]/55 text-[#7DD3FC]'
+                : 'bg-[#181C24] text-[#94A3B8] border-white/[0.07]'
+          }`}
+        >
+          <ShieldCheck className="w-3 h-3" />
+          <span>
+            {store.project.safeZoneGuide === 'reels-9-16'
+              ? '9:16'
+              : store.project.safeZoneGuide === 'youtube-16-9'
+                ? 'YT'
+                : 'Guía'}
+          </span>
+        </button>
+        {onOpenThumbnailStudio && (
+          <button
+            type="button"
+            disabled={!hasSlides}
+            onClick={onOpenThumbnailStudio}
+            className="h-7 px-2.5 rounded-md bg-[#181C24] border border-[#D4A853]/30 text-[10.5px] font-medium text-[#F3CF86] inline-flex items-center gap-1 shrink-0 disabled:opacity-35"
+          >
+            <Sparkles className="w-3 h-3 text-[#D4A853]" />
+            <span>Portadas</span>
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!hasSlides}
+          onClick={onOpenRehearsalCoach}
+          className="h-7 px-2.5 rounded-md bg-[#181C24] border border-white/[0.07] text-[10.5px] font-medium text-[#7DD3FC] inline-flex items-center gap-1 shrink-0 disabled:opacity-35"
+        >
+          <Mic className="w-3 h-3" />
+          <span>Ensayar</span>
+        </button>
+        {onOpenRemoteCameraSender && (
+          <button
+            type="button"
+            onClick={onOpenRemoteCameraSender}
+            className="h-7 px-2.5 rounded-md bg-[#181C24] border border-white/[0.07] text-[10.5px] font-medium text-[#F3CF86] inline-flex items-center gap-1 shrink-0"
+          >
+            <Smartphone className="w-3 h-3 text-[#D4A853]" />
+            <span>Cám. Remota</span>
+          </button>
+        )}
+      </div>
+    </div>
   );
 };

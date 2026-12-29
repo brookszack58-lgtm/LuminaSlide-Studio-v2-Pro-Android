@@ -449,7 +449,7 @@ const FacecamStageOverlay: React.FC<{
   }, [config.enabled, config.shape, config.position, config.sizePct, nativeCameraActive, popoverOpen]);
 
   useEffect(() => {
-    if (!config.enabled || nativeCameraActive || !videoEl) return;
+    if (!config.enabled || nativeCameraActive || popoverOpen || !videoEl) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -457,8 +457,15 @@ const FacecamStageOverlay: React.FC<{
 
     const buffers = createBeautyScratchBuffers();
     let rafId = 0;
+    let lastDraw = 0;
 
-    const render = () => {
+    const render = (now: number) => {
+      if (now - lastDraw < 30) {
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
+      lastDraw = now;
+
       const cfg = configRef.current;
       const w = canvas.width;
       const h = canvas.height;
@@ -492,7 +499,7 @@ const FacecamStageOverlay: React.FC<{
 
     rafId = window.requestAnimationFrame(render);
     return () => window.cancelAnimationFrame(rafId);
-  }, [config.enabled, config.shape, nativeCameraActive, videoEl]);
+  }, [config.enabled, config.shape, nativeCameraActive, popoverOpen, videoEl]);
 
   if (!config.enabled || (!nativeCameraActive && !videoEl)) return null;
 
@@ -1073,6 +1080,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [slideElapsedSec, setSlideElapsedSec] = useState(0);
   const gestureDetectorRef = useRef<CameraHandGestureDetector | null>(null);
   const lastStagePushAtRef = useRef(0);
+  const stageScratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [liveNotice, setLiveNotice] = useState<{
     msg: string;
@@ -2059,11 +2067,16 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     const src = renderedCanvasRef.current;
     if (!src && !broadcastState.countdown.active) return;
     try {
-      const scratch = document.createElement('canvas');
-      scratch.width = 1280;
-      scratch.height = 720;
+      let scratch = stageScratchCanvasRef.current;
+      if (!scratch) {
+        scratch = document.createElement('canvas');
+        scratch.width = 1280;
+        scratch.height = 720;
+        stageScratchCanvasRef.current = scratch;
+      }
       const sctx = scratch.getContext('2d');
       if (!sctx) return;
+      sctx.clearRect(0, 0, 1280, 720);
       if (src) {
         sctx.drawImage(src, 0, 0, 1280, 720);
       }
@@ -2799,7 +2812,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       )}
 
       {/* Top Presenter Control Bar */}
-      <div className="h-[52px] shrink-0 px-2.5 sm:px-3 bg-[#11141A] border-b border-white/[0.08] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+      <div className="h-[52px] shrink-0 px-2 sm:px-3 bg-[#11141A] border-b border-white/[0.08] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#10B981] bg-[#10B981]/10 border border-[#10B981]/30 px-2 py-1 rounded-full shrink-0">
             <span className="w-2 h-2 rounded-full bg-[#10B981]" />
@@ -2818,10 +2831,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           </span>
         </div>
 
-        {/* Stage Pro Controls: Laser, Spotlight, Draw, Camera, Studio Filter, Record, Timer, Transition */}
+        {/* Stage Pro Controls: 5 grouped sections for clean phone/tablet scrolling */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Interactive Stage Tools */}
-          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+          {/* 1. Escenario */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
             <button
               onClick={() => setStageTool('none')}
               title="Cursor normal"
@@ -2882,8 +2895,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             )}
           </div>
 
-          {/* Camera & Beauty Studio Group */}
-          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+          <div className="w-px h-5 bg-white/[0.08] shrink-0" />
+
+          {/* 2. Cámara & Estudio */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
             <button
               id="btn-live-camera"
               onClick={toggleCamera}
@@ -2923,8 +2938,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             </button>
           </div>
 
-          {/* v2.6.0 Live Audio, External Stage/Audience QR, and Hands-Free Triggers */}
-          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+          <div className="w-px h-5 bg-white/[0.08] shrink-0" />
+
+          {/* 3. Producción */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
             <button
               id="btn-live-audio-studio"
               type="button"
@@ -2979,6 +2996,25 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               <span className="hidden 2xl:inline">Gestos</span>
             </button>
             <button
+              id="btn-live-broadcast"
+              type="button"
+              onClick={() => openOnlyPopover(broadcastPopoverOpen ? 'none' : 'broadcast')}
+              title="Paquete Broadcast: Cuenta regresiva, rótulos (lower-thirds), ticker y logo de esquina"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                broadcastPopoverOpen
+                  ? 'bg-[#D4A853] text-[#090B0E]'
+                  : broadcastState.countdown.active ||
+                      broadcastState.activeLowerThirdId ||
+                      broadcastState.ticker.enabled ||
+                      broadcastState.cornerLogo.enabled
+                    ? 'bg-[#D4A853]/20 text-[#F3CF86]'
+                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Tv2 className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">TV</span>
+            </button>
+            <button
               id="btn-live-rtmp"
               type="button"
               onClick={() => openOnlyPopover(rtmpPopoverOpen ? 'none' : 'rtmp')}
@@ -3001,29 +3037,12 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-ping" />
               )}
             </button>
-            <button
-              id="btn-live-broadcast"
-              type="button"
-              onClick={() => openOnlyPopover(broadcastPopoverOpen ? 'none' : 'broadcast')}
-              title="Paquete Broadcast: Cuenta regresiva, rótulos (lower-thirds), ticker y logo de esquina"
-              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
-                broadcastPopoverOpen
-                  ? 'bg-[#D4A853] text-[#090B0E]'
-                  : broadcastState.countdown.active ||
-                      broadcastState.activeLowerThirdId ||
-                      broadcastState.ticker.enabled ||
-                      broadcastState.cornerLogo.enabled
-                    ? 'bg-[#D4A853]/20 text-[#F3CF86]'
-                    : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
-              }`}
-            >
-              <Tv2 className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">TV</span>
-            </button>
           </div>
 
-          {/* Primary Record Button with 1-Tap 16:9 / 9:16 Toggle, REC Timer & Audio Level */}
-          <div className="inline-flex items-center gap-1">
+          <div className="w-px h-5 bg-white/[0.08] shrink-0" />
+
+          {/* 4. Grabación */}
+          <div className="inline-flex items-center gap-1 shrink-0">
             {recordingMode !== 'screen' && (
               <button
                 id="btn-live-aspect-toggle"
@@ -3059,7 +3078,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                       ? 'Grabar Vertical 9:16 (TikTok/Reels/Shorts) con voz'
                       : 'Grabar escena 16:9 HD con voz'
               }
-              className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition ${
+              className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition shrink-0 ${
                 recording
                   ? recordingPaused
                     ? 'bg-amber-500/20 border-amber-400 text-amber-100'
@@ -3125,7 +3144,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 type="button"
                 onClick={togglePauseRecording}
                 title={recordingPaused ? 'Reanudar grabación' : 'Pausar grabación'}
-                className={`h-8 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                className={`h-8 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition shrink-0 ${
                   recordingPaused
                     ? 'bg-[#10B981]/20 border-[#10B981]/55 text-[#6EE7B7] hover:bg-[#10B981]/30'
                     : 'bg-[#181C24] border-white/[0.12] text-[#E2E8F0] hover:border-amber-400/60'
@@ -3137,7 +3156,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1 bg-[#090B0E] border border-white/[0.08] rounded-lg px-2 py-1">
+          <div className="w-px h-5 bg-white/[0.08] shrink-0" />
+
+          {/* 5. Control */}
+          <div className="flex items-center gap-1 bg-[#090B0E] border border-white/[0.08] rounded-lg px-2 py-1 shrink-0">
             <span className="text-[12px] font-mono font-semibold tabular-nums text-[#D4A853]">
               {formatDuration(elapsedSec)}
             </span>
@@ -3164,7 +3186,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               setTransition(t);
               onChangeDefaultTransition(t);
             }}
-            className="studio-select h-8 rounded-md px-2 text-[11px] outline-none hidden sm:block max-w-[165px]"
+            className="studio-select h-8 rounded-md px-2 text-[11px] outline-none max-w-[115px] sm:max-w-[165px] shrink-0"
           >
             {TRANSITION_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -3176,7 +3198,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           <button
             onClick={() => setBlackout((v) => !v)}
             title="Oscurecer pantalla (B)"
-            className={`h-8 px-2 rounded-md text-[11px] font-medium border inline-flex items-center gap-1 transition ${
+            className={`h-8 px-2 rounded-md text-[11px] font-medium border inline-flex items-center gap-1 transition shrink-0 ${
               blackout
                 ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
                 : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08]'
@@ -3189,7 +3211,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           <button
             onClick={() => setPresenterMode((v) => !v)}
             title="Alternar Vista Presentador (P)"
-            className={`h-8 w-8 rounded-md border flex items-center justify-center ${
+            className={`h-8 w-8 rounded-md border flex items-center justify-center shrink-0 ${
               presenterMode
                 ? 'bg-[#181C24] text-[#D4A853] border-[#D4A853]/40'
                 : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08]'
@@ -3198,29 +3220,33 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             <SplitSquareHorizontal className="w-3.5 h-3.5" />
           </button>
 
-          <button
-            onClick={openAudienceWindow}
-            title="Ventana Público sincronizada"
-            className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#38BDF8]"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+          {!isAndroidNativeApp() && (
+            <button
+              onClick={openAudienceWindow}
+              title="Ventana Público sincronizada"
+              className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#38BDF8] shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-          <button
-            onClick={toggleFullscreen}
-            title="Pantalla completa (F)"
-            className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1]"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-          </button>
+          {!isAndroidNativeApp() && (
+            <button
+              onClick={toggleFullscreen}
+              title="Pantalla completa (F)"
+              className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] shrink-0"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
 
           <button
             onClick={onClose}
-            className="h-8 px-2.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-[11px] font-medium text-red-300 inline-flex items-center gap-1"
+            className="h-8 px-2.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-[11px] font-medium text-red-300 inline-flex items-center gap-1 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             <span>Salir</span>
@@ -3347,9 +3373,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           </button>
         </div>
       ) : (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 p-4 min-h-0 overflow-hidden bg-[#090B0E]">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-2 sm:gap-3 p-2 sm:p-3 lg:p-4 min-h-0 overflow-hidden bg-[#090B0E]">
           {/* Left: Current Slide with interactive overlays + 2.5D Camera Bar + Next Slide */}
-          <div className="flex flex-col gap-2.5 min-h-0">
+          <div className="flex flex-col gap-2 sm:gap-2.5 min-h-0">
             <div
               className={`flex-1 min-h-0 relative rounded-xl overflow-hidden border border-white/[0.1] bg-black shadow-2xl ${
                 stageTool !== 'none' ? 'touch-none' : ''
@@ -3407,7 +3433,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
 
             {/* 2.5D Virtual Camera Quick Bar */}
             {waypoints.length > 0 && (
-              <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#11141A] border border-white/[0.08] overflow-x-auto">
+              <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#11141A] border border-white/[0.08] overflow-x-auto no-scrollbar">
                 <Video className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] mr-1 shrink-0">
                   Cámara 2.5D (C):
@@ -3438,8 +3464,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               </div>
             )}
 
-            <div className="h-[108px] shrink-0 flex items-center gap-3">
-              <div className="w-[172px] h-full shrink-0 rounded-lg overflow-hidden border border-white/[0.1] bg-[#11141A] flex flex-col">
+            <div className="h-auto sm:h-[108px] shrink-0 flex items-center gap-2 sm:gap-3">
+              <div className="hidden sm:flex w-[172px] h-full shrink-0 rounded-lg overflow-hidden border border-white/[0.1] bg-[#11141A] flex-col">
                 <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] border-b border-white/[0.06]">
                   Siguiente
                 </div>
@@ -3452,11 +3478,11 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 h-full rounded-lg bg-[#11141A] border border-white/[0.08] p-3 flex items-center justify-between gap-3">
+              <div className="flex-1 h-auto sm:h-full rounded-lg bg-[#11141A] border border-white/[0.08] p-2 sm:p-3 flex items-center justify-between gap-2 sm:gap-3">
                 <button
                   onClick={goPrev}
                   disabled={index === 0 && buildStep === 0}
-                  className="studio-btn h-11 px-4 rounded-lg bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-sm font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-30"
+                  className="studio-btn flex-1 sm:flex-initial justify-center h-11 px-4 rounded-lg bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-sm font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-30"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   Anterior
@@ -3482,7 +3508,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                   id="btn-live-next"
                   onClick={goNext}
                   disabled={index === project.slides.length - 1 && buildStep >= maxBuildStep}
-                  className="studio-btn h-11 px-4 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-sm font-semibold text-[#090B0E] inline-flex items-center gap-1.5 disabled:opacity-30"
+                  className="studio-btn flex-1 sm:flex-initial justify-center h-11 px-4 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-sm font-semibold text-[#090B0E] inline-flex items-center gap-1.5 disabled:opacity-30"
                 >
                   {buildStep < maxBuildStep ? `Revelar ${buildStep + 1}/${maxBuildStep}` : 'Siguiente'}
                   <ChevronRight className="w-4 h-4" />

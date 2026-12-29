@@ -11,6 +11,7 @@ import {
   applySmartPatchRect,
 } from './inpainting';
 import { drawAnimatedBackdrop } from './animatedBackdrops';
+import { createLruCache } from '../utils/performanceUtils';
 
 export const STYLE_PRESETS: StylePreset[] = [
   {
@@ -286,8 +287,8 @@ export const STYLE_PRESETS: StylePreset[] = [
   },
 ];
 
-// Global image cache to keep canvas rendering at 60fps
-const imageCache = new Map<string, Promise<HTMLImageElement>>();
+// Bounded LRU image cache (48 entries) to keep canvas rendering smooth without leaking RAM
+const imageCache = createLruCache<string, Promise<HTMLImageElement>>(48);
 
 export function loadImageCached(src: string): Promise<HTMLImageElement> {
   const existing = imageCache.get(src);

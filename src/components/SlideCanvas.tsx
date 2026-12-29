@@ -10,7 +10,7 @@ import {
   Text as KonvaText,
   Transformer,
 } from 'react-konva';
-import type Konva from 'konva';
+import Konva from 'konva';
 import { Columns2, FileText, Plus, Sparkles, Upload } from 'lucide-react';
 import type { StudioStore } from '../store/useStudioStore';
 import {
@@ -30,6 +30,8 @@ import {
 import { drawAnimatedBackdrop } from '../services/animatedBackdrops';
 import { extractScenePalette } from '../services/colorPalette';
 import { getShapePolygonPoints, isPolygonShape } from '../utils/shapeGeometry';
+import { detectConstrainedDevice } from '../utils/cameraBeauty';
+import { resolveCanvasPadding, resolveOptimalCanvasDpr } from '../utils/performanceUtils';
 
 interface SlideCanvasProps {
   store: StudioStore;
@@ -190,6 +192,16 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const slide = store.activeSlide;
 
   useEffect(() => {
+    Konva.pixelRatio = resolveOptimalCanvasDpr(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      detectConstrainedDevice()
+    );
+  }, []);
+
+  const isTouchPointer =
+    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
+  useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
@@ -204,7 +216,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const padding = 36;
+  const padding = resolveCanvasPadding(containerSize.w);
   const fitScale = Math.max(
     0.15,
     Math.min(
@@ -253,6 +265,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     const startMs = performance.now();
     const cfg = slide.animatedBackdrop;
     const draw = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       drawAnimatedBackdrop(ctx, canvas.width, canvas.height, cfg, (performance.now() - startMs) / 1000, true);
       stageRef.current?.batchDraw();
     };
@@ -1098,8 +1111,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                 anchorFill="#11141A"
                 anchorStroke="#D4A853"
                 anchorStrokeWidth={2}
-                anchorSize={10}
-                anchorCornerRadius={2}
+                anchorSize={isTouchPointer ? 16 : 10}
+                anchorCornerRadius={isTouchPointer ? 4 : 2}
                 boundBoxFunc={(oldBox, newBox) => {
                   if (Math.abs(newBox.width) < 16 || Math.abs(newBox.height) < 6) {
                     return oldBox;

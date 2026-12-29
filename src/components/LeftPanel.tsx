@@ -46,6 +46,7 @@ import {
   resolveVoiceoverUrl,
   saveVoiceoverBlob,
 } from '../services/voiceoverStore';
+import { buildSlideThumbSignature } from '../utils/performanceUtils';
 
 interface LeftPanelProps {
   store: StudioStore;
@@ -59,11 +60,9 @@ interface LeftPanelProps {
 const SlideThumbnail: React.FC<{
   slide: Slide;
   isActive: boolean;
-}> = ({ slide, isActive }) => {
+}> = React.memo(({ slide, isActive }) => {
   const [src, setSrc] = useState<string>('');
-  const renderKey = `${slide.id}-${slide.baseImageSrc?.length || 0}-${slide.retouchOps.length}-${JSON.stringify(
-    slide.adjustments
-  )}-${JSON.stringify(slide.scrim)}-${JSON.stringify(slide.layers)}-${slide.backgroundColor}`;
+  const renderKey = buildSlideThumbSignature(slide);
 
   useEffect(() => {
     let active = true;
@@ -73,7 +72,7 @@ const SlideThumbnail: React.FC<{
           if (active) setSrc(canvas.toDataURL('image/jpeg', 0.72));
         })
         .catch(() => {});
-    }, 120);
+    }, 180);
     return () => {
       active = false;
       window.clearTimeout(timer);
@@ -100,7 +99,7 @@ const SlideThumbnail: React.FC<{
       )}
     </div>
   );
-};
+});
 
 export const LeftPanel: React.FC<LeftPanelProps> = ({
   store,

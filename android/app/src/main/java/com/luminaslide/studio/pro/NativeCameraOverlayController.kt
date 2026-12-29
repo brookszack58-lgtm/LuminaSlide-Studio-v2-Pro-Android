@@ -177,12 +177,12 @@ class NativeCameraOverlayController(
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
-                val targetSize = if (fluid) Size(1280, 720) else Size(1920, 1080)
+                val targetSize = if (fluid) Size(960, 540) else Size(1280, 720)
                 val selector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             targetSize,
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                         )
                     )
                     .build()
@@ -191,12 +191,17 @@ class NativeCameraOverlayController(
                     .setResolutionSelector(selector)
 
                 try {
-                    Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                    val ext = Camera2Interop.Extender(previewBuilder)
+                    ext.setCaptureRequestOption(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     )
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                        android.util.Range(24, 30)
+                    )
                 } catch (_: Throwable) {
-                    // ignore if stabilization is unsupported on this lens
+                    // ignore if stabilization or FPS range is unsupported on this lens
                 }
 
                 val preview = previewBuilder.build()

@@ -157,6 +157,10 @@ class MainActivity : AppCompatActivity() {
         settings.allowContentAccess = true
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.textZoom = 100
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
@@ -293,7 +297,13 @@ class MainActivity : AppCompatActivity() {
         val assetPath = "www/$cleanPath"
         return try {
             val stream: InputStream = assets.open(assetPath)
-            WebResourceResponse(resolveMimeType(cleanPath), "UTF-8", stream)
+            val response = WebResourceResponse(resolveMimeType(cleanPath), "UTF-8", stream)
+            if (isImmutableAsset(cleanPath)) {
+                response.responseHeaders = mapOf(
+                    "Cache-Control" to "public, max-age=31536000, immutable"
+                )
+            }
+            response
         } catch (_: Throwable) {
             if (!cleanPath.contains('.')) {
                 try {
@@ -305,6 +315,17 @@ class MainActivity : AppCompatActivity() {
                 null
             }
         }
+    }
+
+    private fun isImmutableAsset(cleanPath: String): Boolean {
+        val lower = cleanPath.lowercase(Locale.ROOT)
+        return lower.startsWith("assets/") ||
+            lower.endsWith(".woff2") ||
+            lower.endsWith(".woff") ||
+            lower.endsWith(".wasm") ||
+            lower.endsWith(".tflite") ||
+            lower.endsWith(".task") ||
+            lower.endsWith(".gz")
     }
 
     private fun resolveMimeType(path: String): String {
@@ -387,6 +408,12 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        webView.onResume()
+        webView.resumeTimers()
+    }
+
     override fun onPause() {
         super.onPause()
         handsFreeKeysEnabled = false
@@ -396,6 +423,19 @@ class MainActivity : AppCompatActivity() {
             window.attributes = lp
         }
         cameraController.stopCamera()
+        webView.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            runOnUiThread {
+                try {
+                    webView.clearCache(false)
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     override fun onDestroy() {

@@ -16,62 +16,58 @@ import {
   type Slide,
 } from '../types/studio';
 import { renderFullSlideToCanvas } from '../services/exporters';
+import { buildSlideThumbSignature } from '../utils/performanceUtils';
 
 interface StoryboardViewProps {
   store: StudioStore;
 }
 
-const StoryboardCardThumb: React.FC<{ slide: Slide; isActive: boolean }> = ({
-  slide,
-  isActive,
-}) => {
-  const [src, setSrc] = useState(slide.thumbnailCache || '');
+const StoryboardCardThumb: React.FC<{ slide: Slide; isActive: boolean }> = React.memo(
+  ({ slide, isActive }) => {
+    const [src, setSrc] = useState(slide.thumbnailCache || '');
+    const renderKey = buildSlideThumbSignature(slide);
 
-  useEffect(() => {
-    let alive = true;
-    renderFullSlideToCanvas(slide, undefined, 0.22)
-      .then((c) => {
-        if (!alive) return;
-        setSrc(c.toDataURL('image/jpeg', 0.72));
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [
-    slide.id,
-    slide.baseImageSrc,
-    slide.backgroundColor,
-    slide.adjustments,
-    slide.scrim,
-    slide.layers,
-    slide.animatedBackdrop,
-  ]);
+    useEffect(() => {
+      let alive = true;
+      const timer = window.setTimeout(() => {
+        renderFullSlideToCanvas(slide, undefined, 0.22)
+          .then((c) => {
+            if (!alive) return;
+            setSrc(c.toDataURL('image/jpeg', 0.72));
+          })
+          .catch(() => {});
+      }, 120);
+      return () => {
+        alive = false;
+        window.clearTimeout(timer);
+      };
+    }, [renderKey]);
 
-  return (
-    <div
-      className={`aspect-video w-full rounded-lg overflow-hidden border bg-[#090B0E] ${
-        isActive ? 'border-[#D4A853]' : 'border-white/[0.08]'
-      }`}
-    >
-      {src ? (
-        <img
-          src={src}
-          alt={slide.title}
-          className="w-full h-full object-cover"
-          draggable={false}
-        />
-      ) : (
-        <div
-          className="w-full h-full flex items-center justify-center text-[11px] text-[#64748B]"
-          style={{ backgroundColor: slide.backgroundColor }}
-        >
-          16:9
-        </div>
-      )}
-    </div>
-  );
-};
+    return (
+      <div
+        className={`aspect-video w-full rounded-lg overflow-hidden border bg-[#090B0E] ${
+          isActive ? 'border-[#D4A853]' : 'border-white/[0.08]'
+        }`}
+      >
+        {src ? (
+          <img
+            src={src}
+            alt={slide.title}
+            className="w-full h-full object-cover"
+            draggable={false}
+          />
+        ) : (
+          <div
+            className="w-full h-full flex items-center justify-center text-[11px] text-[#64748B]"
+            style={{ backgroundColor: slide.backgroundColor }}
+          >
+            16:9
+          </div>
+        )}
+      </div>
+    );
+  }
+);
 
 export const StoryboardView: React.FC<StoryboardViewProps> = ({ store }) => {
   const [dragIdx, setDragIdx] = useState<number | null>(null);

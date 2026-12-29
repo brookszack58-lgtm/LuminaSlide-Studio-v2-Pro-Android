@@ -19,6 +19,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
@@ -33,6 +34,8 @@ class GlBeautyCameraRenderer(
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    @Volatile private var eglIsCurrent = false
+    private val drawScheduled = AtomicBoolean(false)
 
     private var program = 0
     private var oesTextureId = 0
@@ -195,6 +198,11 @@ class GlBeautyCameraRenderer(
         val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, outputTexture, surfaceAttribs, 0)
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        eglIsCurrent = true
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glDisable(GLES20.GL_DITHER)
+        GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glViewport(0, 0, viewW, viewH)
     }
 
@@ -269,9 +277,12 @@ class GlBeautyCameraRenderer(
         val st = SurfaceTexture(oesTextureId)
         st.setDefaultBufferSize(cameraW, cameraH)
         st.setOnFrameAvailableListener({
-            glHandler?.post {
-                frameAvailable = true
-                drawFrame(force = false)
+            if (drawScheduled.compareAndSet(false, true)) {
+                glHandler?.post {
+                    drawScheduled.set(false)
+                    frameAvailable = true
+                    drawFrame(force = false)
+                }
             }
         }, glHandler)
         cameraSurfaceTexture = st
@@ -285,13 +296,17 @@ class GlBeautyCameraRenderer(
         if (!force && !frameAvailable) return
 
         try {
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            if (!eglIsCurrent) {
+                EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                eglIsCurrent = true
+            }
             if (frameAvailable) {
                 camSt.updateTexImage()
                 camSt.getTransformMatrix(texMatrix)
                 frameAvailable = false
             }
         } catch (_: Throwable) {
+            eglIsCurrent = false
             return
         }
 
@@ -357,8 +372,8 @@ class GlBeautyCameraRenderer(
         GLES20.glUniform1f(locs["uFilterIntensity"] ?: -1, p.filterIntensity)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, camSt.timestamp)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
     }
 
     private fun compileShader(type: Int, src: String): Int {
@@ -375,6 +390,7 @@ class GlBeautyCameraRenderer(
     }
 
     private fun tearDownEglSurfaceOnly() {
+        eglIsCurrent = false
         if (eglDisplay != EGL14.EGL_NO_DISPLAY && eglSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroySurface(eglDisplay, eglSurface)
@@ -598,37 +614,28 @@ void main() {
 
     vec3 sum = workOrig * 1.15;
     float wSum = 1.15;
+    vec3 s; vec3 d; float w;
 
-    for (int i = 0; i < 6; i++) {
-      float ang = float(i) * 1.04719755;
-      vec2 off = vec2(cos(ang), sin(ang)) * r1 * uTexel;
-      vec3 s = sampleCam(vTexUv + off);
-      vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-      float w = exp(-dot(d, d) * invTwoSigma) * 0.88;
-      sum += s * w;
-      wSum += w;
-    }
+    // Precomputed unit-circle inner hex ring (zero per-pixel cos/sin)
+    s = sampleCam(vTexUv + vec2( 1.0,       0.0      ) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleCam(vTexUv + vec2( 0.5,       0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleCam(vTexUv + vec2(-0.5,       0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleCam(vTexUv + vec2(-1.0,       0.0      ) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleCam(vTexUv + vec2(-0.5,      -0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleCam(vTexUv + vec2( 0.5,      -0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.88; sum += s * w; wSum += w;
 
     if (uQuality > 0.5) {
-      for (int j = 0; j < 6; j++) {
-        float ang = float(j) * 1.04719755 + 0.52359878;
-        vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleCam(vTexUv + off);
-        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-        float w = exp(-dot(d, d) * invTwoSigma) * 0.62;
-        sum += s * w;
-        wSum += w;
-      }
+      s = sampleCam(vTexUv + vec2( 0.8660254,  0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2( 0.0,        1.0) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2(-0.8660254,  0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2(-0.8660254, -0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2( 0.0,       -1.0) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2( 0.8660254, -0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.62; sum += s * w; wSum += w;
     } else {
-      for (int j = 0; j < 4; j++) {
-        float ang = float(j) * 1.57079633 + 0.78539816;
-        vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleCam(vTexUv + off);
-        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-        float w = exp(-dot(d, d) * invTwoSigma) * 0.64;
-        sum += s * w;
-        wSum += w;
-      }
+      s = sampleCam(vTexUv + vec2( 0.70710678,  0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2(-0.70710678,  0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2(-0.70710678, -0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleCam(vTexUv + vec2( 0.70710678, -0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); w = exp(-dot(d, d) * invTwoSigma) * 0.64; sum += s * w; wSum += w;
     }
 
     vec3 bilateral = sum / max(0.001, wSum);

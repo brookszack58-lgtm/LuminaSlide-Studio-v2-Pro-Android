@@ -21,6 +21,9 @@ export interface WebGLBeautyRenderParams {
   cropCenter?: [number, number];
   /** Center Stage zoom factor >= 1.0 */
   cropZoom?: number;
+  /** Monotonic mask version counters to skip redundant GPU uploads */
+  faceMaskVersion?: number;
+  personMaskVersion?: number;
 }
 
 const VERT_SHADER = `
@@ -295,42 +298,29 @@ void main() {
 
     vec3 sum = workOrig * 1.15;
     float wSum = 1.15;
+    vec3 s; vec3 d; float dist2; float w;
 
-    // Inner hexagonal ring (6 taps)
-    for (int i = 0; i < 6; i++) {
-      float ang = float(i) * 1.04719755;
-      vec2 off = vec2(cos(ang), sin(ang)) * r1 * uTexel;
-      vec3 s = sampleVideoUv(baseUv + off);
-      vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-      float dist2 = dot(d, d);
-      float w = exp(-dist2 * invTwoSigma) * 0.88;
-      sum += s * w;
-      wSum += w;
-    }
+    // Precomputed unit-circle inner hex ring (zero per-pixel cos/sin)
+    s = sampleVideoUv(baseUv + vec2( 1.0,       0.0      ) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleVideoUv(baseUv + vec2( 0.5,       0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleVideoUv(baseUv + vec2(-0.5,       0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleVideoUv(baseUv + vec2(-1.0,       0.0      ) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleVideoUv(baseUv + vec2(-0.5,      -0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
+    s = sampleVideoUv(baseUv + vec2( 0.5,      -0.8660254) * r1 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.88; sum += s * w; wSum += w;
 
     // Outer ring (6 taps ultra / 4 taps fluid)
     if (uQuality > 0.5) {
-      for (int j = 0; j < 6; j++) {
-        float ang = float(j) * 1.04719755 + 0.52359878;
-        vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleVideoUv(baseUv + off);
-        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-        float dist2 = dot(d, d);
-        float w = exp(-dist2 * invTwoSigma) * 0.62;
-        sum += s * w;
-        wSum += w;
-      }
+      s = sampleVideoUv(baseUv + vec2( 0.8660254,  0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2( 0.0,        1.0) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2(-0.8660254,  0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2(-0.8660254, -0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2( 0.0,       -1.0) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2( 0.8660254, -0.5) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.62; sum += s * w; wSum += w;
     } else {
-      for (int j = 0; j < 4; j++) {
-        float ang = float(j) * 1.57079633 + 0.78539816;
-        vec2 off = vec2(cos(ang), sin(ang)) * r2 * uTexel;
-        vec3 s = sampleVideoUv(baseUv + off);
-        vec3 d = (s - workOrig) * vec3(1.12, 1.24, 1.0);
-        float dist2 = dot(d, d);
-        float w = exp(-dist2 * invTwoSigma) * 0.64;
-        sum += s * w;
-        wSum += w;
-      }
+      s = sampleVideoUv(baseUv + vec2( 0.70710678,  0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2(-0.70710678,  0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2(-0.70710678, -0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.64; sum += s * w; wSum += w;
+      s = sampleVideoUv(baseUv + vec2( 0.70710678, -0.70710678) * r2 * uTexel); d = (s - workOrig) * vec3(1.12, 1.24, 1.0); dist2 = dot(d, d); w = exp(-dist2 * invTwoSigma) * 0.64; sum += s * w; wSum += w;
     }
 
     vec3 bilateral = sum / max(0.001, wSum);
@@ -517,6 +507,8 @@ export class WebGLBeautyRenderer {
   private faceMaskTexH = 0;
   private personMaskTexW = 0;
   private personMaskTexH = 0;
+  private lastFaceMaskVersion = -1;
+  private lastPersonMaskVersion = -1;
   private lastBgSource: HTMLImageElement | HTMLCanvasElement | null = null;
   private locs: Record<string, WebGLUniformLocation | null> = {};
 
@@ -647,59 +639,74 @@ export class WebGLBeautyRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, params.video);
 
-    // Upload AI 468-landmark face mask if ready (texSubImage2D on matching dimensions)
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.faceMaskTex);
+    // Upload AI 468-landmark face mask only when redrawn (or when version omitted)
     if (params.hasFaceMask && params.faceMaskCanvas) {
-      const fw = params.faceMaskCanvas.width;
-      const fh = params.faceMaskCanvas.height;
-      if (fw === this.faceMaskTexW && fh === this.faceMaskTexH) {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, params.faceMaskCanvas);
-      } else {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, params.faceMaskCanvas);
-        this.faceMaskTexW = fw;
-        this.faceMaskTexH = fh;
+      const fVerChanged =
+        params.faceMaskVersion === undefined || params.faceMaskVersion !== this.lastFaceMaskVersion;
+      if (fVerChanged) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.faceMaskTex);
+        const fw = params.faceMaskCanvas.width;
+        const fh = params.faceMaskCanvas.height;
+        if (fw === this.faceMaskTexW && fh === this.faceMaskTexH) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, params.faceMaskCanvas);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, params.faceMaskCanvas);
+          this.faceMaskTexW = fw;
+          this.faceMaskTexH = fh;
+        }
+        if (params.faceMaskVersion !== undefined) {
+          this.lastFaceMaskVersion = params.faceMaskVersion;
+        }
       }
     }
 
-    // Upload AI person segmentation mask as compact 1-byte LUMINANCE texture
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, this.personMaskTex);
+    // Upload AI person segmentation mask only when updated (compact 1-byte LUMINANCE texture)
     if (
       params.hasPersonMask &&
       params.personMaskData &&
       params.personMaskWidth > 0 &&
       params.personMaskHeight > 0
     ) {
-      if (
-        params.personMaskWidth === this.personMaskTexW &&
-        params.personMaskHeight === this.personMaskTexH
-      ) {
-        gl.texSubImage2D(
-          gl.TEXTURE_2D,
-          0,
-          0,
-          0,
-          params.personMaskWidth,
-          params.personMaskHeight,
-          gl.LUMINANCE,
-          gl.UNSIGNED_BYTE,
-          params.personMaskData
-        );
-      } else {
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.LUMINANCE,
-          params.personMaskWidth,
-          params.personMaskHeight,
-          0,
-          gl.LUMINANCE,
-          gl.UNSIGNED_BYTE,
-          params.personMaskData
-        );
-        this.personMaskTexW = params.personMaskWidth;
-        this.personMaskTexH = params.personMaskHeight;
+      const pVerChanged =
+        params.personMaskVersion === undefined ||
+        params.personMaskVersion !== this.lastPersonMaskVersion;
+      if (pVerChanged) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, this.personMaskTex);
+        if (
+          params.personMaskWidth === this.personMaskTexW &&
+          params.personMaskHeight === this.personMaskTexH
+        ) {
+          gl.texSubImage2D(
+            gl.TEXTURE_2D,
+            0,
+            0,
+            0,
+            params.personMaskWidth,
+            params.personMaskHeight,
+            gl.LUMINANCE,
+            gl.UNSIGNED_BYTE,
+            params.personMaskData
+          );
+        } else {
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.LUMINANCE,
+            params.personMaskWidth,
+            params.personMaskHeight,
+            0,
+            gl.LUMINANCE,
+            gl.UNSIGNED_BYTE,
+            params.personMaskData
+          );
+          this.personMaskTexW = params.personMaskWidth;
+          this.personMaskTexH = params.personMaskHeight;
+        }
+        if (params.personMaskVersion !== undefined) {
+          this.lastPersonMaskVersion = params.personMaskVersion;
+        }
       }
     }
 
@@ -779,6 +786,8 @@ export class WebGLBeautyRenderer {
     this.faceMaskTexH = 0;
     this.personMaskTexW = 0;
     this.personMaskTexH = 0;
+    this.lastFaceMaskVersion = -1;
+    this.lastPersonMaskVersion = -1;
     this.gl = null;
     this.program = null;
   }

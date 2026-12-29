@@ -290,21 +290,19 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
 
     const buffers = createBeautyScratchBuffers();
     let rafId = 0;
+    let lastDraw = 0;
 
-    const loop = () => {
+    const loop = (now: number) => {
+      if (now - lastDraw < 30) {
+        rafId = window.requestAnimationFrame(loop);
+        return;
+      }
+      lastDraw = now;
+
       const cfg = facecamConfigRef.current;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Checkerboard backdrop when Transparent Cutout mode is selected
-      if (cfg.virtualBg.mode === 'transparent') {
-        const cell = 12;
-        for (let y = 0; y < canvas.height; y += cell) {
-          for (let x = 0; x < canvas.width; x += cell) {
-            ctx.fillStyle = ((x / cell + y / cell) & 1) === 0 ? '#1A1F2B' : '#121620';
-            ctx.fillRect(x, y, cell, cell);
-          }
-        }
-      } else {
+      if (cfg.virtualBg.mode !== 'transparent') {
         ctx.fillStyle = '#090B0E';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
@@ -372,7 +370,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
 
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [open, cameraActive, cameraVideoEl, activeTab]);
+  }, [open, cameraActive, nativeCameraActive, cameraVideoEl, activeTab]);
 
   if (!open) return null;
 
@@ -719,7 +717,9 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     ref={previewCanvasRef}
                     width={400}
                     height={225}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover ${
+                      vbg.mode === 'transparent' ? 'transparency-grid' : ''
+                    }`}
                   />
                   <div className="absolute top-2 left-2 flex flex-wrap gap-1">
                     {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (

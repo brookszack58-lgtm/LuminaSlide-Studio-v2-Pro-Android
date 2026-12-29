@@ -103,6 +103,24 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    chunkSizeWarningLimit: 2500,
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/react/') || id.includes('/react-dom/')) return 'vendor-react';
+          if (id.includes('/konva/') || id.includes('/react-konva/')) return 'vendor-konva';
+          if (id.includes('/pdfjs-dist/') || id.includes('/jspdf/') || id.includes('/html2canvas/')) {
+            return 'vendor-pdf';
+          }
+          if (id.includes('/pptxgenjs/') || id.includes('/jszip/') || id.includes('/mammoth/')) {
+            return 'vendor-pptx';
+          }
+          if (id.includes('/@mediapipe/') || id.includes('/tesseract.js')) return 'vendor-ai';
+          if (id.includes('/lucide-react/')) return 'vendor-icons';
+          return undefined;
+        },
+      },
+    },
   },
 });

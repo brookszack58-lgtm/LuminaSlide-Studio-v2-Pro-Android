@@ -144,6 +144,10 @@ class AICameraStudioEngine {
   private lastFaceDetectAt = 0;
   private lastSegmentAt = 0;
   private lastRenderAt = 0;
+  private faceMaskVersion = 0;
+  private personMaskVersion = 0;
+  private lastVideoTime = -1;
+  private lastConfigSignature = '';
 
   private effectiveMode: 'fluid' | 'ultra' = resolveCameraPerformanceProfile('auto').effectiveMode;
   private autoDowngradedToFluid = false;
@@ -371,6 +375,7 @@ class AICameraStudioEngine {
           this.smoothedLandmarks = null;
           this.hasFaceMask = false;
           ctx.clearRect(0, 0, w, h);
+          this.faceMaskVersion++;
         }
         return;
       }
@@ -493,6 +498,7 @@ class AICameraStudioEngine {
 
       ctx.restore();
       this.hasFaceMask = true;
+      this.faceMaskVersion++;
     } catch {
       // keep previous mask if a single frame fails
     }
@@ -537,6 +543,7 @@ class AICameraStudioEngine {
       }
 
       this.hasPersonMask = true;
+      this.personMaskVersion++;
       result.close();
     } catch {
       // preserve previous mask on transient error
@@ -581,24 +588,18 @@ class AICameraStudioEngine {
     const minSegmentInterval = this.batterySaver ? Math.max(220, profile.segmentIntervalMs * 2) : profile.segmentIntervalMs;
     const minFaceInterval = this.batterySaver ? Math.max(140, profile.faceDetectIntervalMs * 2) : profile.faceDetectIntervalMs;
 
-    // Deduplicate calls within profile frame interval (shared by Stage, Popover, and Recorder)
-    if (now - this.lastRenderAt < minRenderInterval) {
-      return renderer.canvas;
-    }
-    this.lastRenderAt = now;
-    const startMs = now;
-
+    const b = config.beauty;
     // Trigger lazy AI model loading based on active features
     const beautyActive =
-      config.beauty.smoothness > 0 ||
-      config.beauty.blemishReduce > 0 ||
-      config.beauty.underEyeLift > 0 ||
-      config.beauty.studioGlow > 0 ||
-      config.beauty.matteControl > 0 ||
-      config.beauty.eyeBrighten > 0 ||
-      config.beauty.rosyBlush > 0 ||
-      config.beauty.lowLightDenoise > 0 ||
-      config.beauty.colorFilter !== 'none';
+      b.smoothness > 0 ||
+      b.blemishReduce > 0 ||
+      b.underEyeLift > 0 ||
+      b.studioGlow > 0 ||
+      b.matteControl > 0 ||
+      b.eyeBrighten > 0 ||
+      b.rosyBlush > 0 ||
+      b.lowLightDenoise > 0 ||
+      b.colorFilter !== 'none';
     const needsFaceMesh = beautyActive || Boolean(config.autoFrame);
     if (needsFaceMesh) {
       this.ensureFaceLandmarkerLoaded();
@@ -609,23 +610,40 @@ class AICameraStudioEngine {
       this.ensureSegmenterLoaded();
     }
 
+    const configSig = `${config.mirror ? 1 : 0}|${profile.effectiveMode}|${profile.shaderQuality}|${config.autoFrame ? 1 : 0}|${config.virtualBg.mode}|${config.virtualBg.presetId}|${config.virtualBg.customImageUrl?.length || 0}|${config.virtualBg.bgBlur}|${config.virtualBg.edgeSoftness}|${b.smoothness}|${b.blemishReduce}|${b.underEyeLift}|${b.studioGlow}|${b.matteControl}|${b.eyeBrighten}|${b.skinTextureKeep}|${b.rosyBlush}|${b.lowLightDenoise}|${b.brightness}|${b.warmth}|${b.definition}|${b.colorFilter}|${b.filterIntensity}`;
+    const willRunSeg = needsSeg && Boolean(this.segmenter) && now - this.lastSegmentAt >= minSegmentInterval;
+    const willRunFace = !willRunSeg && needsFaceMesh && Boolean(this.faceLandmarker) && now - this.lastFaceDetectAt >= minFaceInterval;
+    if (
+      !willRunSeg &&
+      !willRunFace &&
+      video.currentTime === this.lastVideoTime &&
+      configSig === this.lastConfigSignature &&
+      now - this.lastRenderAt < 120
+    ) {
+      return renderer.canvas;
+    }
+
+    // Deduplicate calls within profile frame interval (shared by Stage, Popover, and Recorder)
+    if (now - this.lastRenderAt < minRenderInterval) {
+      return renderer.canvas;
+    }
+    this.lastRenderAt = now;
+    this.lastVideoTime = video.currentTime;
+    this.lastConfigSignature = configSig;
+    const startMs = now;
+
     // Strictly monotonic timestamp for MediaPipe VIDEO mode
     const tsMs = Math.max(this.lastFrameTimestamp + 1, Math.round(now));
     this.lastFrameTimestamp = tsMs;
 
     // Stagger AI models so segmentation and face landmarks never block the same frame
     let ranAiThisFrame = false;
-    if (needsSeg && this.segmenter && now - this.lastSegmentAt >= minSegmentInterval) {
+    if (willRunSeg) {
       this.lastSegmentAt = now;
       this.updatePersonMask(video, tsMs);
       ranAiThisFrame = true;
     }
-    if (
-      !ranAiThisFrame &&
-      needsFaceMesh &&
-      this.faceLandmarker &&
-      now - this.lastFaceDetectAt >= minFaceInterval
-    ) {
+    if (!ranAiThisFrame && willRunFace) {
       this.lastFaceDetectAt = now;
       this.updateFaceMask(video, tsMs);
     }
@@ -669,10 +687,12 @@ class AICameraStudioEngine {
       beauty: config.beauty,
       faceMaskCanvas: this.faceMaskCanvas,
       hasFaceMask: this.hasFaceMask,
+      faceMaskVersion: this.faceMaskVersion,
       personMaskData: this.personMaskData,
       personMaskWidth: this.personMaskWidth,
       personMaskHeight: this.personMaskHeight,
       hasPersonMask: this.hasPersonMask,
+      personMaskVersion: this.personMaskVersion,
       bgMode: config.virtualBg.mode,
       bgImage,
       bgBlur: config.virtualBg.bgBlur,

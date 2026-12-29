@@ -1,27 +1,59 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Info, Upload, AlertTriangle } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Info, Loader2, Upload, AlertTriangle } from 'lucide-react';
 import { useStudioStore } from './store/useStudioStore';
 import { TopBar } from './components/TopBar';
 import { LeftPanel } from './components/LeftPanel';
 import { SlideCanvas } from './components/SlideCanvas';
 import { RightInspector } from './components/RightInspector';
-import { ImportDropModal } from './components/ImportDropModal';
-import { ExportModal } from './components/ExportModal';
-import { AISettingsModal } from './components/AISettingsModal';
-import { OcrSurgeryModal } from './components/OcrSurgeryModal';
-import { RehearsalCoachModal } from './components/RehearsalCoachModal';
-import { SnapshotsModal } from './components/SnapshotsModal';
-import { SlideCreatorModal } from './components/SlideCreatorModal';
-import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
-import { StoryboardView } from './components/StoryboardView';
-import {
-  AudienceProjectorView,
-  LivePresentationModal,
-} from './components/LivePresentationModal';
-import { RemoteCameraSenderView } from './components/RemoteCameraSenderView';
 import { importAnyFiles } from './services/importers';
 import { importProjectFile } from './services/storage';
 import { saveVideoFileToStore } from './services/videoAssetStore';
+
+const ImportDropModal = lazy(() =>
+  import('./components/ImportDropModal').then((m) => ({ default: m.ImportDropModal }))
+);
+const ExportModal = lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const AISettingsModal = lazy(() =>
+  import('./components/AISettingsModal').then((m) => ({ default: m.AISettingsModal }))
+);
+const OcrSurgeryModal = lazy(() =>
+  import('./components/OcrSurgeryModal').then((m) => ({ default: m.OcrSurgeryModal }))
+);
+const RehearsalCoachModal = lazy(() =>
+  import('./components/RehearsalCoachModal').then((m) => ({ default: m.RehearsalCoachModal }))
+);
+const SnapshotsModal = lazy(() =>
+  import('./components/SnapshotsModal').then((m) => ({ default: m.SnapshotsModal }))
+);
+const SlideCreatorModal = lazy(() =>
+  import('./components/SlideCreatorModal').then((m) => ({ default: m.SlideCreatorModal }))
+);
+const ThumbnailStudioModal = lazy(() =>
+  import('./components/ThumbnailStudioModal').then((m) => ({ default: m.ThumbnailStudioModal }))
+);
+const StoryboardView = lazy(() =>
+  import('./components/StoryboardView').then((m) => ({ default: m.StoryboardView }))
+);
+const LivePresentationModal = lazy(() =>
+  import('./components/LivePresentationModal').then((m) => ({ default: m.LivePresentationModal }))
+);
+const AudienceProjectorView = lazy(() =>
+  import('./components/LivePresentationModal').then((m) => ({ default: m.AudienceProjectorView }))
+);
+const RemoteCameraSenderView = lazy(() =>
+  import('./components/RemoteCameraSenderView').then((m) => ({ default: m.RemoteCameraSenderView }))
+);
+
+const LazyOverlayFallback: React.FC = () => (
+  <div className="fixed inset-0 z-[75] bg-black/55 backdrop-blur-[2px] flex items-center justify-center pointer-events-none">
+    <div className="px-4 py-2.5 rounded-full bg-[#11141A]/95 border border-white/[0.12] text-[12px] font-medium text-[#E2E8F0] flex items-center gap-2 shadow-2xl">
+      <Loader2 className="w-4 h-4 text-[#D4A853] animate-spin" />
+      <span>Cargando…</span>
+    </div>
+  </div>
+);
 
 interface ToastState {
   msg: string;
@@ -41,11 +73,19 @@ export default function App() {
   }, []);
 
   if (isAudienceWindow) {
-    return <AudienceProjectorView />;
+    return (
+      <Suspense fallback={<LazyOverlayFallback />}>
+        <AudienceProjectorView />
+      </Suspense>
+    );
   }
 
   if (remoteCamRoom) {
-    return <RemoteCameraSenderView initialRoom={remoteCamRoom} />;
+    return (
+      <Suspense fallback={<LazyOverlayFallback />}>
+        <RemoteCameraSenderView initialRoom={remoteCamRoom} />
+      </Suspense>
+    );
   }
 
   return <StudioWorkspace />;
@@ -336,7 +376,7 @@ function StudioWorkspace() {
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {mobilePanel !== 'none' && (
           <div
-            className="lg:hidden fixed inset-0 top-[54px] z-30 bg-black/55 backdrop-blur-[1px]"
+            className="lg:hidden fixed inset-0 top-[94px] z-30 bg-black/55 backdrop-blur-[1px]"
             onClick={() => setMobilePanel('none')}
           />
         )}
@@ -344,7 +384,7 @@ function StudioWorkspace() {
         <div
           className={`${
             mobilePanel === 'left'
-              ? 'fixed top-[54px] bottom-0 left-0 z-40 shadow-2xl flex'
+              ? 'fixed top-[94px] bottom-0 left-0 z-40 shadow-2xl flex'
               : 'hidden'
           } lg:relative lg:top-auto lg:bottom-auto lg:left-auto lg:z-auto lg:shadow-none lg:flex shrink-0 h-full min-h-0`}
         >
@@ -368,7 +408,16 @@ function StudioWorkspace() {
         </div>
 
         {store.editorViewMode === 'storyboard' ? (
-          <StoryboardView store={store} />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#090B0E] text-[#94A3B8] text-xs gap-2">
+                <Loader2 className="w-4 h-4 text-[#D4A853] animate-spin" />
+                <span>Cargando Storyboard…</span>
+              </div>
+            }
+          >
+            <StoryboardView store={store} />
+          </Suspense>
         ) : (
           <SlideCanvas
             store={store}
@@ -381,7 +430,7 @@ function StudioWorkspace() {
         <div
           className={`${
             mobilePanel === 'right'
-              ? 'fixed top-[54px] bottom-0 right-0 z-40 shadow-2xl flex'
+              ? 'fixed top-[94px] bottom-0 right-0 z-40 shadow-2xl flex'
               : 'hidden'
           } lg:relative lg:top-auto lg:bottom-auto lg:right-auto lg:z-auto lg:shadow-none lg:flex shrink-0 h-full min-h-0`}
         >
@@ -418,121 +467,123 @@ function StudioWorkspace() {
         </div>
       )}
 
-      {importModalOpen && (
-        <ImportDropModal
-          initialTab={importModalTab}
-          hasExistingSlides={store.project.slides.length > 0}
-          onClose={() => setImportModalOpen(false)}
-          onImportSlides={(slides, replaceAll) => store.addSlides(slides, replaceAll)}
-          onInsertSlidesAfterActive={(slides) => store.insertSlidesAfterActive(slides)}
-          onAppendScript={(paragraphs) => store.appendScriptParagraphs(paragraphs)}
-          onInsertTextLayer={(text) =>
-            store.addTextLayer('body', {
-              name: 'Texto importado',
-              text,
-              x: 180,
-              y: 240,
-              width: 1200,
-              fontSize: 32,
-              shadowEnabled: false,
-            })
-          }
-          onLoadProject={(proj) => store.loadNewProject(proj)}
-          onNotify={notify}
-        />
-      )}
-
-      {exportModalOpen && store.activeSlide && (
-        <ExportModal
-          project={store.project}
-          activeSlide={store.activeSlide}
-          activeSlideIndex={store.activeSlideIndex}
-          onOpenThumbnailStudio={() => {
-            setExportModalOpen(false);
-            setThumbnailModalOpen(true);
-          }}
-          onClose={() => setExportModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {thumbnailModalOpen && store.activeSlide && (
-        <ThumbnailStudioModal
-          slide={store.activeSlide}
-          projectName={store.project.name}
-          onAddSlideFromCover={(s) => store.insertSlidesAfterActive([s])}
-          onClose={() => setThumbnailModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {aiModalOpen && (
-        <AISettingsModal
-          settings={store.aiSettings}
-          onSave={store.setAISettings}
-          onClose={() => setAiModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {ocrModalOpen && store.activeSlide && (
-        <OcrSurgeryModal
-          slide={store.activeSlide}
-          onApply={store.applyOcrSurgery}
-          onClearRetouches={store.clearRetouchOps}
-          onClose={() => setOcrModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {coachModalOpen && store.project.slides.length > 0 && (
-        <RehearsalCoachModal
-          project={store.project}
-          initialSlideIndex={store.activeSlideIndex}
-          onClose={() => setCoachModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {snapshotsModalOpen && (
-        <SnapshotsModal
-          project={store.project}
-          onRestore={store.loadNewProject}
-          onClose={() => setSnapshotsModalOpen(false)}
-          onNotify={notify}
-        />
-      )}
-
-      {creatorModalTab !== null && (
-        <SlideCreatorModal
-          initialTab={creatorModalTab}
-          hasExistingSlides={store.project.slides.length > 0}
-          onInsertSlides={(slides, replaceAll) => {
-            if (replaceAll) {
-              store.addSlides(slides, true);
-            } else {
-              store.insertSlidesAfterActive(slides);
+      <Suspense fallback={<LazyOverlayFallback />}>
+        {importModalOpen && (
+          <ImportDropModal
+            initialTab={importModalTab}
+            hasExistingSlides={store.project.slides.length > 0}
+            onClose={() => setImportModalOpen(false)}
+            onImportSlides={(slides, replaceAll) => store.addSlides(slides, replaceAll)}
+            onInsertSlidesAfterActive={(slides) => store.insertSlidesAfterActive(slides)}
+            onAppendScript={(paragraphs) => store.appendScriptParagraphs(paragraphs)}
+            onInsertTextLayer={(text) =>
+              store.addTextLayer('body', {
+                name: 'Texto importado',
+                text,
+                x: 180,
+                y: 240,
+                width: 1200,
+                fontSize: 32,
+                shadowEnabled: false,
+              })
             }
-          }}
-          onClose={() => setCreatorModalTab(null)}
-          onNotify={notify}
-        />
-      )}
+            onLoadProject={(proj) => store.loadNewProject(proj)}
+            onNotify={notify}
+          />
+        )}
 
-      {liveModalOpen && store.project.slides.length > 0 && (
-        <LivePresentationModal
-          project={store.project}
-          initialSlideIndex={store.activeSlideIndex}
-          onChangeDefaultTransition={(t) =>
-            store.updateProjectMeta({ defaultTransition: t })
-          }
-          onClose={() => setLiveModalOpen(false)}
-        />
-      )}
+        {exportModalOpen && store.activeSlide && (
+          <ExportModal
+            project={store.project}
+            activeSlide={store.activeSlide}
+            activeSlideIndex={store.activeSlideIndex}
+            onOpenThumbnailStudio={() => {
+              setExportModalOpen(false);
+              setThumbnailModalOpen(true);
+            }}
+            onClose={() => setExportModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
 
-      {remoteSenderOpen && (
-        <RemoteCameraSenderView onClose={() => setRemoteSenderOpen(false)} />
-      )}
+        {thumbnailModalOpen && store.activeSlide && (
+          <ThumbnailStudioModal
+            slide={store.activeSlide}
+            projectName={store.project.name}
+            onAddSlideFromCover={(s) => store.insertSlidesAfterActive([s])}
+            onClose={() => setThumbnailModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {aiModalOpen && (
+          <AISettingsModal
+            settings={store.aiSettings}
+            onSave={store.setAISettings}
+            onClose={() => setAiModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {ocrModalOpen && store.activeSlide && (
+          <OcrSurgeryModal
+            slide={store.activeSlide}
+            onApply={store.applyOcrSurgery}
+            onClearRetouches={store.clearRetouchOps}
+            onClose={() => setOcrModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {coachModalOpen && store.project.slides.length > 0 && (
+          <RehearsalCoachModal
+            project={store.project}
+            initialSlideIndex={store.activeSlideIndex}
+            onClose={() => setCoachModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {snapshotsModalOpen && (
+          <SnapshotsModal
+            project={store.project}
+            onRestore={store.loadNewProject}
+            onClose={() => setSnapshotsModalOpen(false)}
+            onNotify={notify}
+          />
+        )}
+
+        {creatorModalTab !== null && (
+          <SlideCreatorModal
+            initialTab={creatorModalTab}
+            hasExistingSlides={store.project.slides.length > 0}
+            onInsertSlides={(slides, replaceAll) => {
+              if (replaceAll) {
+                store.addSlides(slides, true);
+              } else {
+                store.insertSlidesAfterActive(slides);
+              }
+            }}
+            onClose={() => setCreatorModalTab(null)}
+            onNotify={notify}
+          />
+        )}
+
+        {liveModalOpen && store.project.slides.length > 0 && (
+          <LivePresentationModal
+            project={store.project}
+            initialSlideIndex={store.activeSlideIndex}
+            onChangeDefaultTransition={(t) =>
+              store.updateProjectMeta({ defaultTransition: t })
+            }
+            onClose={() => setLiveModalOpen(false)}
+          />
+        )}
+
+        {remoteSenderOpen && (
+          <RemoteCameraSenderView onClose={() => setRemoteSenderOpen(false)} />
+        )}
+      </Suspense>
 
       {toast && (
         <div

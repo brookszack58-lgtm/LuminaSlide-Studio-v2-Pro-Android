@@ -617,3 +617,38 @@ select.studio-select option {
 .studio-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
+
+/* Clean horizontal strips on phones & tablets without ugly scrollbars */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Eliminate 300ms tap delay and gray flash in Android WebView */
+button,
+[role='button'],
+select,
+input,
+a {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Larger comfortable thumbs on touch screens (phones & tablets) */
+@media (pointer: coarse) {
+  input[type='range'].studio-slider {
+    height: 6px;
+  }
+  input[type='range'].studio-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+  input[type='range'].studio-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+  }
+}
+
