@@ -326,6 +326,68 @@ export function createDefaultTextLayer(
       ...overrides,
     };
   }
+  if (role === 'kicker') {
+    return {
+      ...base,
+      name: 'Etiqueta / Kicker',
+      text: 'SECCIÓN PRINCIPAL',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 24,
+      fontWeight: 700,
+      uppercase: true,
+      letterSpacing: 4,
+      lineHeight: 1.1,
+      color: '#D4A853',
+      width: 460,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#0E1117',
+      bgOpacity: 0.78,
+      bgRadius: 999,
+      bgPadding: 18,
+      bgBorderColor: '#D4A853',
+      bgBorderWidth: 1.5,
+      ...overrides,
+    };
+  }
+  if (role === 'kpi-stat') {
+    return {
+      ...base,
+      name: 'Dato KPI Gigante',
+      text: '94%',
+      fontFamily: 'Bebas Neue',
+      fontSize: 164,
+      fontWeight: 400,
+      lineHeight: 0.95,
+      letterSpacing: 2,
+      color: '#D4A853',
+      width: 520,
+      shadowBlur: 28,
+      ...overrides,
+    };
+  }
+  if (role === 'callout') {
+    return {
+      ...base,
+      name: 'Nota Destacada',
+      text: 'Idea clave para recordar en esta lámina.',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 500,
+      lineHeight: 1.35,
+      color: '#F1F5F9',
+      width: 720,
+      shadowEnabled: false,
+      bgEnabled: true,
+      bgColor: '#0F172A',
+      bgOpacity: 0.82,
+      bgRadius: 16,
+      bgPadding: 28,
+      bgBorderColor: '#38BDF8',
+      bgBorderWidth: 2,
+      ...overrides,
+    };
+  }
   return { ...base, ...overrides };
 }
 

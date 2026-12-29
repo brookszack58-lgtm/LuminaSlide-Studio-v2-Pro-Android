@@ -224,6 +224,109 @@ function drawTransitionFrame(
       ctx.drawImage(curr, -width / 2, -height / 2, width, height);
       ctx.restore();
     }
+  } else if (transition === 'fade-white') {
+    ctx.drawImage(rawP < 0.45 ? prev : curr, 0, 0, width, height);
+    const flashAlpha =
+      rawP < 0.45 ? Math.min(1, rawP / 0.45) : Math.max(0, 1 - (rawP - 0.45) / 0.55);
+    ctx.fillStyle = `rgba(255,255,255,${flashAlpha.toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  } else if (transition === 'slide-down') {
+    ctx.globalAlpha = 1 - p;
+    ctx.drawImage(prev, 0, height * 0.08 * p * sign, width, height);
+    ctx.globalAlpha = p;
+    ctx.drawImage(curr, 0, -height * 0.16 * (1 - p) * sign, width, height);
+  } else if (transition === 'push-left') {
+    ctx.drawImage(prev, -width * p * sign, 0, width, height);
+    ctx.drawImage(curr, width * (1 - p) * sign, 0, width, height);
+  } else if (transition === 'cover-left') {
+    ctx.save();
+    ctx.globalAlpha = 1 - p * 0.25;
+    const prevScale = 1 - 0.05 * p;
+    ctx.drawImage(
+      prev,
+      (width - width * prevScale) / 2,
+      (height - height * prevScale) / 2,
+      width * prevScale,
+      height * prevScale
+    );
+    ctx.restore();
+    ctx.drawImage(curr, width * (1 - p) * sign, 0, width, height);
+  } else if (transition === 'swirl-zoom') {
+    ctx.save();
+    ctx.globalAlpha = 1 - p;
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate(0.08 * p);
+    const sPrev = 1 + 0.16 * p;
+    ctx.scale(sPrev, sPrev);
+    ctx.drawImage(prev, -width / 2, -height / 2, width, height);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate(-0.12 * (1 - p));
+    const sCurr = 0.72 + 0.28 * p;
+    ctx.scale(sCurr, sCurr);
+    ctx.drawImage(curr, -width / 2, -height / 2, width, height);
+    ctx.restore();
+  } else if (transition === 'diagonal-wipe') {
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.save();
+    ctx.beginPath();
+    const edge = (width + height * 0.35) * p;
+    if (direction === 'backward') {
+      ctx.moveTo(width, 0);
+      ctx.lineTo(width - edge, 0);
+      ctx.lineTo(width - edge + height * 0.35, height);
+      ctx.lineTo(width, height);
+    } else {
+      ctx.moveTo(0, 0);
+      ctx.lineTo(edge, 0);
+      ctx.lineTo(edge - height * 0.35, height);
+      ctx.lineTo(0, height);
+    }
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(curr, 0, 0, width, height);
+    ctx.restore();
+  } else if (transition === 'blinds-vertical') {
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.save();
+    const bandH = height * p;
+    ctx.beginPath();
+    ctx.rect(0, (height - bandH) / 2, width, bandH);
+    ctx.clip();
+    ctx.drawImage(curr, 0, 0, width, height);
+    ctx.restore();
+  } else if (transition === 'iris-circle') {
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.save();
+    ctx.beginPath();
+    const maxR = Math.hypot(width, height) * 0.55;
+    ctx.arc(width / 2, height / 2, maxR * p, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(curr, 0, 0, width, height);
+    ctx.restore();
+  } else if (transition === 'door-open') {
+    ctx.save();
+    ctx.globalAlpha = 0.25 + 0.75 * p;
+    const sc = 0.88 + 0.12 * p;
+    ctx.drawImage(curr, (width - width * sc) / 2, (height - height * sc) / 2, width * sc, height * sc);
+    ctx.restore();
+    const panelW = (width / 2) * (1 - p);
+    if (panelW > 1) {
+      ctx.drawImage(prev, 0, 0, width / 2, height, 0, 0, panelW, height);
+      ctx.drawImage(prev, width / 2, 0, width / 2, height, width - panelW, 0, panelW, height);
+    }
+  } else if (transition === 'cube-3d') {
+    const split = width * (direction === 'backward' ? p : 1 - p);
+    if (direction === 'backward') {
+      if (split > 1) ctx.drawImage(curr, 0, 0, split, height);
+      if (width - split > 1) ctx.drawImage(prev, split, 0, width - split, height);
+    } else {
+      if (split > 1) ctx.drawImage(prev, 0, 0, split, height);
+      if (width - split > 1) ctx.drawImage(curr, split, 0, width - split, height);
+    }
   } else if (transition === 'blur-dissolve') {
     ctx.save();
     ctx.filter = `blur(${((1 - p) * 10).toFixed(1)}px)`;

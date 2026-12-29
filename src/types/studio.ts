@@ -35,7 +35,17 @@ export type PresetId =
   | 'museo-calido'
   | 'cine-nocturno'
   | 'editorial-minimal'
-  | 'alto-contraste';
+  | 'alto-contraste'
+  | 'esmeralda-ejecutivo'
+  | 'marfil-revista'
+  | 'zafiro-conferencia'
+  | 'terracota-calida'
+  | 'plata-monocromo'
+  | 'atardecer-ambar'
+  | 'grafito-tech'
+  | 'bosque-sereno'
+  | 'carmesi-escena'
+  | 'luz-dia-nitida';
 
 export type ScrimDirection = 'none' | 'left' | 'bottom' | 'top' | 'radial' | 'full';
 export type ScrimTone = 'dark' | 'light';
@@ -43,14 +53,24 @@ export type TransitionType =
   | 'cut'
   | 'crossfade'
   | 'fade-black'
+  | 'fade-white'
   | 'ken-burns'
   | 'slide-left'
   | 'slide-up'
+  | 'slide-down'
+  | 'push-left'
+  | 'cover-left'
   | 'zoom-in'
   | 'zoom-out'
+  | 'swirl-zoom'
   | 'blur-dissolve'
   | 'curtain-wipe'
-  | 'flip-3d';
+  | 'diagonal-wipe'
+  | 'blinds-vertical'
+  | 'iris-circle'
+  | 'door-open'
+  | 'flip-3d'
+  | 'cube-3d';
 
 export const TRANSITION_OPTIONS: Array<{
   value: TransitionType;
@@ -60,14 +80,24 @@ export const TRANSITION_OPTIONS: Array<{
   { value: 'cut', label: 'Corte seco', shortLabel: 'Corte seco' },
   { value: 'crossfade', label: 'Fundido cinematográfico', shortLabel: 'Fundido' },
   { value: 'fade-black', label: 'Fundido a negro', shortLabel: 'Fundido a negro' },
+  { value: 'fade-white', label: 'Destello blanco (Flash)', shortLabel: 'Destello' },
   { value: 'ken-burns', label: 'Efecto Ken Burns', shortLabel: 'Ken Burns' },
   { value: 'slide-left', label: 'Deslizar lateral', shortLabel: 'Deslizar lateral' },
   { value: 'slide-up', label: 'Elevación suave', shortLabel: 'Elevación suave' },
+  { value: 'slide-down', label: 'Descenso suave', shortLabel: 'Descenso' },
+  { value: 'push-left', label: 'Empuje continuo (Push)', shortLabel: 'Empuje' },
+  { value: 'cover-left', label: 'Superposición lateral', shortLabel: 'Superponer' },
   { value: 'zoom-in', label: 'Zoom cinematográfico', shortLabel: 'Zoom entrada' },
   { value: 'zoom-out', label: 'Alejamiento editorial', shortLabel: 'Zoom salida' },
+  { value: 'swirl-zoom', label: 'Giro dinámico (Whirl)', shortLabel: 'Giro zoom' },
   { value: 'blur-dissolve', label: 'Enfoque suave (Blur)', shortLabel: 'Enfoque (Blur)' },
   { value: 'curtain-wipe', label: 'Cortina horizontal', shortLabel: 'Cortina' },
+  { value: 'diagonal-wipe', label: 'Barrido diagonal', shortLabel: 'Diagonal' },
+  { value: 'blinds-vertical', label: 'Persiana de estudio', shortLabel: 'Persiana' },
+  { value: 'iris-circle', label: 'Iris circular (Lente)', shortLabel: 'Iris' },
+  { value: 'door-open', label: 'Apertura teatral (Puertas)', shortLabel: 'Puertas' },
   { value: 'flip-3d', label: 'Giro 3D', shortLabel: 'Giro 3D' },
+  { value: 'cube-3d', label: 'Cubo 3D panorámico', shortLabel: 'Cubo 3D' },
 ];
 
 export type TextRole =
@@ -76,6 +106,9 @@ export type TextRole =
   | 'giant-anchor'
   | 'quote'
   | 'paragraph-num'
+  | 'kicker'
+  | 'kpi-stat'
+  | 'callout'
   | 'body';
 
 export interface SmartPatchRectOp {
@@ -202,7 +235,22 @@ export interface TextLayer {
   badgeNumber?: number;
 }
 
-export type ShapeKind = 'divider' | 'rect' | 'circle' | 'highlighter';
+export type ShapeKind =
+  | 'divider'
+  | 'rect'
+  | 'circle'
+  | 'highlighter'
+  | 'pill'
+  | 'glass-card'
+  | 'accent-bar'
+  | 'frame'
+  | 'arrow-right'
+  | 'arrow-up'
+  | 'triangle'
+  | 'diamond'
+  | 'hexagon'
+  | 'star'
+  | 'callout-bubble';
 
 export interface ShapeLayer {
   id: string;
@@ -308,6 +356,7 @@ export interface BrushSettings {
   radius: number;
   hardness: number;
   opacity: number;
+  feather?: number;
 }
 
 export interface AISettings {
@@ -334,6 +383,14 @@ export const FONT_OPTIONS = [
   { label: 'Space Grotesk', value: 'Space Grotesk', category: 'Contemporánea' },
   { label: 'Roboto', value: 'Roboto', category: 'Neutra clara' },
   { label: 'JetBrains Mono', value: 'JetBrains Mono', category: 'Monoespaciada' },
+  { label: 'Bebas Neue', value: 'Bebas Neue', category: 'Titular póster' },
+  { label: 'Oswald', value: 'Oswald', category: 'Condensada impacto' },
+  { label: 'Abril Fatface', value: 'Abril Fatface', category: 'Display revista' },
+  { label: 'DM Serif Display', value: 'DM Serif Display', category: 'Editorial lujo' },
+  { label: 'Lora', value: 'Lora', category: 'Narrativa serif' },
+  { label: 'Poppins', value: 'Poppins', category: 'Geométrica amable' },
+  { label: 'Plus Jakarta Sans', value: 'Plus Jakarta Sans', category: 'Moderna presentación' },
+  { label: 'Caveat', value: 'Caveat', category: 'Manuscrita acento' },
 ];
 
 export const DEFAULT_ADJUSTMENTS: ImageAdjustments = {

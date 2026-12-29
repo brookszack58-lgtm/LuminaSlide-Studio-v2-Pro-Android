@@ -51,6 +51,7 @@ export function useStudioStore() {
     radius: 36,
     hardness: 35,
     opacity: 92,
+    feather: 6,
   });
   const [aiSettings, setAISettingsState] = useState<AISettings>(() => loadAISettings());
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('guardado');
@@ -385,8 +386,69 @@ export function useStudioStore() {
     });
   }, [updateActiveSlide]);
 
+  const applyCornerWatermarkPatch = useCallback(
+    (corner: 'bottom-right' | 'bottom-left', allSlides = false) => {
+      const rectOp: RetouchOperation = {
+        id: createId('patch'),
+        kind: 'smart-patch-rect',
+        x: corner === 'bottom-right' ? 1585 : 15,
+        y: 982,
+        width: 320,
+        height: 86,
+        feather: 6,
+      };
+      if (allSlides) {
+        commitProject((prev) => ({
+          ...prev,
+          slides: prev.slides.map((s) =>
+            s.baseImageSrc
+              ? {
+                  ...s,
+                  retouchOps: [
+                    ...s.retouchOps,
+                    { ...rectOp, id: createId('patch') },
+                  ],
+                }
+              : s
+          ),
+        }));
+      } else {
+        updateActiveSlide((s) =>
+          s.baseImageSrc ? { ...s, retouchOps: [...s.retouchOps, rectOp] } : s
+        );
+      }
+    },
+    [commitProject, updateActiveSlide]
+  );
+
+  const optimizeImageReadability = useCallback(() => {
+    updateActiveSlide((s) => ({
+      ...s,
+      adjustments: {
+        ...s.adjustments,
+        contrast: 18,
+        sharpness: 34,
+        brightness: 4,
+        grain: 0,
+      },
+    }));
+  }, [updateActiveSlide]);
+
   const applyOcrSurgery = useCallback(
-    (blocks: DetectedOcrBlock[]) => {
+    (blocks: DetectedOcrBlock[], paddingPx = 0) => {
+      const pad = Math.max(0, Math.min(20, Math.round(paddingPx)));
+      const padRect = (r: { x: number; y: number; width: number; height: number }) => {
+        const x = Math.max(0, r.x - pad);
+        const y = Math.max(0, r.y - pad);
+        const maxW = CANVAS_WIDTH - x;
+        const maxH = CANVAS_HEIGHT - y;
+        return {
+          x,
+          y,
+          width: Math.min(maxW, Math.max(4, r.width + pad * 2)),
+          height: Math.min(maxH, Math.max(4, r.height + pad * 2)),
+        };
+      };
       let createdLayers: SlideLayer[] = [];
       updateActiveSlide((s) => {
         const newPatches: RetouchOperation[] = [];
@@ -400,13 +462,13 @@ export function useStudioStore() {
             newPatches.push({
               id: createId('mpatch'),
               kind: 'smart-patch-multi-rect',
-              rects: b.lineBoxes,
+              rects: b.lineBoxes.map(padRect),
             });
           } else {
             newPatches.push({
               id: createId('mpatch'),
               kind: 'smart-patch-multi-rect',
-              rects: [{ x: b.x, y: b.y, width: b.width, height: b.height }],
+              rects: [padRect({ x: b.x, y: b.y, width: b.width, height: b.height })],
             });
           }
 
@@ -475,13 +537,26 @@ export function useStudioStore() {
       updateActiveSlide((s) => ({
         ...s,
         layers: s.layers.map((l) => {
-          if (l.type === 'shape' && l.shapeKind === 'divider') {
-            return { ...l, fill: accent, stroke: accent };
+          if (
+            l.type === 'shape' &&
+            (l.shapeKind === 'divider' ||
+              l.shapeKind === 'accent-bar' ||
+              l.shapeKind === 'arrow-right' ||
+              l.shapeKind === 'arrow-up' ||
+              l.shapeKind === 'star' ||
+              l.shapeKind === 'frame')
+          ) {
+            return l.shapeKind === 'frame'
+              ? { ...l, stroke: accent }
+              : { ...l, fill: accent, stroke: accent };
           }
           if (l.type === 'text' && l.role === 'paragraph-num') {
             return { ...l, bgColor: accent };
           }
-          if (l.type === 'text' && l.role === 'giant-anchor') {
+          if (
+            l.type === 'text' &&
+            (l.role === 'giant-anchor' || l.role === 'kpi-stat' || l.role === 'kicker')
+          ) {
             return { ...l, color: accent };
           }
           return l;
@@ -688,62 +763,234 @@ export function useStudioStore() {
         blendMode: 'source-over' as const,
         buildStep: 0,
       };
-      const layer: SlideLayer =
-        shapeKind === 'divider'
-          ? {
-              ...base,
-              name: 'Línea divisoria',
-              x: 160,
-              y: 540,
-              width: 360,
-              height: 4,
-              fill: '#D4A853',
-              fillOpacity: 1,
-              stroke: '#D4A853',
-              strokeWidth: 0,
-              cornerRadius: 2,
-            }
-          : shapeKind === 'highlighter'
-            ? {
-                ...base,
-                name: 'Resaltador',
-                x: 200,
-                y: 420,
-                width: 480,
-                height: 68,
-                fill: '#D4A853',
-                fillOpacity: 0.36,
-                stroke: '#D4A853',
-                strokeWidth: 0,
-                cornerRadius: 10,
-              }
-            : shapeKind === 'circle'
-              ? {
-                  ...base,
-                  name: 'Círculo suave',
-                  x: 820,
-                  y: 400,
-                  width: 260,
-                  height: 260,
-                  fill: '#11141A',
-                  fillOpacity: 0.48,
-                  stroke: '#D4A853',
-                  strokeWidth: 2,
-                  cornerRadius: 999,
-                }
-              : {
-                  ...base,
-                  name: 'Tarjeta translúcida',
-                  x: 220,
-                  y: 280,
-                  width: 560,
-                  height: 300,
-                  fill: '#11141A',
-                  fillOpacity: 0.62,
-                  stroke: 'rgba(255,255,255,0.2)',
-                  strokeWidth: 1.5,
-                  cornerRadius: 20,
-                };
+      let layer: SlideLayer;
+      switch (shapeKind) {
+        case 'divider':
+          layer = {
+            ...base,
+            name: 'Línea divisoria',
+            x: 160,
+            y: 540,
+            width: 360,
+            height: 4,
+            fill: '#D4A853',
+            fillOpacity: 1,
+            stroke: '#D4A853',
+            strokeWidth: 0,
+            cornerRadius: 2,
+          };
+          break;
+        case 'highlighter':
+          layer = {
+            ...base,
+            name: 'Resaltador',
+            x: 200,
+            y: 420,
+            width: 480,
+            height: 68,
+            fill: '#D4A853',
+            fillOpacity: 0.36,
+            stroke: '#D4A853',
+            strokeWidth: 0,
+            cornerRadius: 10,
+          };
+          break;
+        case 'circle':
+          layer = {
+            ...base,
+            name: 'Círculo suave',
+            x: 820,
+            y: 400,
+            width: 260,
+            height: 260,
+            fill: '#11141A',
+            fillOpacity: 0.48,
+            stroke: '#D4A853',
+            strokeWidth: 2,
+            cornerRadius: 999,
+          };
+          break;
+        case 'pill':
+          layer = {
+            ...base,
+            name: 'Cápsula / Badge',
+            x: 180,
+            y: 200,
+            width: 320,
+            height: 76,
+            fill: '#D4A853',
+            fillOpacity: 0.92,
+            stroke: '#F6E0A8',
+            strokeWidth: 1.5,
+            cornerRadius: 999,
+          };
+          break;
+        case 'glass-card':
+          layer = {
+            ...base,
+            name: 'Panel Glass Editorial',
+            x: 180,
+            y: 220,
+            width: 680,
+            height: 360,
+            fill: '#0F172A',
+            fillOpacity: 0.72,
+            stroke: '#38BDF8',
+            strokeWidth: 2,
+            cornerRadius: 28,
+          };
+          break;
+        case 'accent-bar':
+          layer = {
+            ...base,
+            name: 'Barra lateral acento',
+            x: 140,
+            y: 260,
+            width: 14,
+            height: 360,
+            fill: '#D4A853',
+            fillOpacity: 1,
+            stroke: '#D4A853',
+            strokeWidth: 0,
+            cornerRadius: 7,
+          };
+          break;
+        case 'frame':
+          layer = {
+            ...base,
+            name: 'Marco editorial',
+            x: 84,
+            y: 64,
+            width: 1752,
+            height: 952,
+            fill: '#000000',
+            fillOpacity: 0,
+            stroke: '#D4A853',
+            strokeWidth: 3,
+            cornerRadius: 16,
+          };
+          break;
+        case 'arrow-right':
+          layer = {
+            ...base,
+            name: 'Flecha derecha',
+            x: 780,
+            y: 480,
+            width: 240,
+            height: 110,
+            fill: '#D4A853',
+            fillOpacity: 0.94,
+            stroke: '#FDE68A',
+            strokeWidth: 2,
+            cornerRadius: 0,
+          };
+          break;
+        case 'arrow-up':
+          layer = {
+            ...base,
+            name: 'Flecha arriba',
+            x: 900,
+            y: 360,
+            width: 120,
+            height: 240,
+            fill: '#10B981',
+            fillOpacity: 0.92,
+            stroke: '#A7F3D0',
+            strokeWidth: 2,
+            cornerRadius: 0,
+          };
+          break;
+        case 'triangle':
+          layer = {
+            ...base,
+            name: 'Triángulo acento',
+            x: 840,
+            y: 390,
+            width: 220,
+            height: 200,
+            fill: '#38BDF8',
+            fillOpacity: 0.35,
+            stroke: '#38BDF8',
+            strokeWidth: 3,
+            cornerRadius: 0,
+          };
+          break;
+        case 'diamond':
+          layer = {
+            ...base,
+            name: 'Rombo geométrico',
+            x: 850,
+            y: 400,
+            width: 210,
+            height: 210,
+            fill: '#D4A853',
+            fillOpacity: 0.28,
+            stroke: '#D4A853',
+            strokeWidth: 3,
+            cornerRadius: 0,
+          };
+          break;
+        case 'hexagon':
+          layer = {
+            ...base,
+            name: 'Hexágono pro',
+            x: 830,
+            y: 390,
+            width: 240,
+            height: 210,
+            fill: '#111827',
+            fillOpacity: 0.72,
+            stroke: '#38BDF8',
+            strokeWidth: 3,
+            cornerRadius: 0,
+          };
+          break;
+        case 'star':
+          layer = {
+            ...base,
+            name: 'Estrella destacada',
+            x: 870,
+            y: 380,
+            width: 180,
+            height: 180,
+            fill: '#D4A853',
+            fillOpacity: 0.95,
+            stroke: '#FEF08A',
+            strokeWidth: 2,
+            cornerRadius: 0,
+          };
+          break;
+        case 'callout-bubble':
+          layer = {
+            ...base,
+            name: 'Globo / Diálogo',
+            x: 680,
+            y: 260,
+            width: 440,
+            height: 210,
+            fill: '#0F172A',
+            fillOpacity: 0.86,
+            stroke: '#D4A853',
+            strokeWidth: 3,
+            cornerRadius: 0,
+          };
+          break;
+        default:
+          layer = {
+            ...base,
+            name: 'Tarjeta translúcida',
+            x: 220,
+            y: 280,
+            width: 560,
+            height: 300,
+            fill: '#11141A',
+            fillOpacity: 0.62,
+            stroke: 'rgba(255,255,255,0.2)',
+            strokeWidth: 1.5,
+            cornerRadius: 20,
+          };
+          break;
+      }
 
       updateActiveSlide((s) => ({ ...s, layers: [...s.layers, layer] }));
       setSelectedLayerId(layer.id);
@@ -945,6 +1192,8 @@ export function useStudioStore() {
     removeCameraWaypoint,
     clearCameraWaypoints,
     autoAssignBuildSteps,
+    applyCornerWatermarkPatch,
+    optimizeImageReadability,
     applyOcrSurgery,
     harmonizeLayersWithPalette,
     addSlides,

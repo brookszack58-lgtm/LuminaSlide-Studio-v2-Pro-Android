@@ -8,7 +8,7 @@ import {
 } from './transitions';
 
 test('every declared transition option resolves to a valid config and label', () => {
-  assert.ok(TRANSITION_OPTIONS.length >= 10);
+  assert.equal(TRANSITION_OPTIONS.length, 21);
   for (const opt of TRANSITION_OPTIONS) {
     const cfg = getTransitionConfig(opt.value);
     assert.equal(cfg.id, opt.value);
@@ -27,14 +27,21 @@ test('normalizeTransition falls back safely to crossfade for unknown values', ()
   assert.equal(normalizeTransition('invalid-mode'), 'crossfade');
   assert.equal(normalizeTransition(undefined), 'crossfade');
   assert.equal(normalizeTransition('flip-3d'), 'flip-3d');
+  assert.equal(normalizeTransition('cube-3d'), 'cube-3d');
 });
 
-test('slide-left reverses direction smoothly when navigating backward', () => {
+test('directional transitions reverse smoothly when navigating backward', () => {
   const fwd = getTransitionConfig('slide-left', { direction: 'forward' });
   const back = getTransitionConfig('slide-left', { direction: 'backward' });
   assert.equal(fwd.enterClass, 'animate-slide-left');
   assert.equal(back.enterClass, 'animate-slide-right');
   assert.equal(back.exitClass, 'animate-slide-right-out');
+
+  assert.equal(getTransitionConfig('push-left', { direction: 'backward' }).enterClass, 'animate-push-right');
+  assert.equal(getTransitionConfig('cover-left', { direction: 'backward' }).enterClass, 'animate-cover-right');
+  assert.equal(getTransitionConfig('cube-3d', { direction: 'backward' }).enterClass, 'animate-cube-3d-back');
+  assert.equal(getTransitionConfig('curtain-wipe', { direction: 'backward' }).enterClass, 'animate-curtain-wipe-back');
+  assert.equal(getTransitionConfig('diagonal-wipe', { direction: 'backward' }).enterClass, 'animate-diagonal-wipe-back');
 });
 
 test('ken-burns falls back to crossfade while 2.5D camera zoom is active', () => {

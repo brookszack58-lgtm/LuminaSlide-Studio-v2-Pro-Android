@@ -27,7 +27,7 @@ import {
 
 interface OcrSurgeryModalProps {
   slide: Slide;
-  onApply: (blocks: DetectedOcrBlock[]) => void;
+  onApply: (blocks: DetectedOcrBlock[], paddingPx?: number) => void;
   onClearRetouches: () => void;
   onClose: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
@@ -74,6 +74,7 @@ export const OcrSurgeryModal: React.FC<OcrSurgeryModalProps> = ({
   const [blocks, setBlocks] = useState<DetectedOcrBlock[]>([]);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [scanNonce, setScanNonce] = useState(0);
+  const [patchPadding, setPatchPadding] = useState(4);
 
   const previewRef = useRef<HTMLDivElement>(null);
   const [dragBox, setDragBox] = useState<{
@@ -136,6 +137,18 @@ export const OcrSurgeryModal: React.FC<OcrSurgeryModalProps> = ({
 
   const applyTedPreset = () => {
     setBlocks((prev) => classifyBlocksTedMode(prev));
+  };
+
+  const applyFootersOnly = () => {
+    setBlocks((prev) =>
+      prev.map((b) => {
+        const isBottomBar = b.y + b.height >= CANVAS_HEIGHT * 0.84;
+        const isSmallCorner =
+          b.y + b.height >= CANVAS_HEIGHT * 0.72 &&
+          (b.x >= CANVAS_WIDTH * 0.68 || b.x + b.width <= CANVAS_WIDTH * 0.32);
+        return { ...b, action: isBottomBar || isSmallCorner ? 'erase-only' : 'ignore' };
+      })
+    );
   };
 
   const handleTextChange = (id: string, newText: string) => {
@@ -237,7 +250,7 @@ export const OcrSurgeryModal: React.FC<OcrSurgeryModalProps> = ({
   const scriptCount = blocks.filter((b) => b.action === 'to-script').length;
 
   const handleApply = () => {
-    onApply(blocks);
+    onApply(blocks, patchPadding);
     onNotify(
       activeCount === 0
         ? 'No se realizaron cambios'
@@ -435,6 +448,37 @@ export const OcrSurgeryModal: React.FC<OcrSurgeryModalProps> = ({
                   <Sparkles className="w-3 h-3 text-[#D4A853]" />
                   Modo TED (al guion)
                 </button>
+                <button
+                  onClick={() => setAllAction('erase-only')}
+                  disabled={loading || blocks.length === 0}
+                  className="studio-btn h-7 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#38BDF8]/40 text-[11px] text-[#7DD3FC] inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Eraser className="w-3 h-3" />
+                  Borrar todo el texto
+                </button>
+                <button
+                  onClick={applyFootersOnly}
+                  disabled={loading || blocks.length === 0}
+                  className="studio-btn h-7 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.12] text-[11px] text-[#CBD5E1] inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  Solo marcas / pies
+                </button>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <span className="text-[10px] text-[#94A3B8] shrink-0">
+                  Margen de borrado
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={14}
+                  value={patchPadding}
+                  onChange={(e) => setPatchPadding(Number(e.target.value))}
+                  className="studio-slider flex-1"
+                />
+                <span className="text-[10px] font-mono text-[#E2E8F0] tabular-nums w-8 text-right">
+                  {patchPadding}px
+                </span>
               </div>
             </div>
 

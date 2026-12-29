@@ -13,6 +13,7 @@ import {
 } from '../types/studio';
 import { loadImageCached, renderBackgroundPlateCanvas } from './imagePipeline';
 import { saveBlobCrossPlatform } from '../utils/nativeBridge';
+import { getShapePolygonPoints, isPolygonShape } from '../utils/shapeGeometry';
 
 function stripHash(hex: string): string {
   return (hex || 'FFFFFF').replace(/^#/, '').slice(0, 6).toUpperCase();
@@ -155,6 +156,15 @@ function drawShapeLayerToCtx(ctx: CanvasRenderingContext2D, layer: ShapeLayer) {
       0,
       Math.PI * 2
     );
+  } else if (isPolygonShape(layer.shapeKind)) {
+    const pts = getShapePolygonPoints(layer.shapeKind, layer.width, layer.height);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i += 2) {
+      if (i === 0) ctx.moveTo(pts[i], pts[i + 1]);
+      else ctx.lineTo(pts[i], pts[i + 1]);
+    }
+    ctx.closePath();
   } else {
     drawRoundedRectPath(
       ctx,
@@ -295,12 +305,30 @@ export async function exportToEditablePptx(
       if (!layer.visible) continue;
 
       if (layer.type === 'shape') {
+        const isRoundRect =
+          !isPolygonShape(layer.shapeKind) &&
+          layer.shapeKind !== 'circle' &&
+          layer.cornerRadius > 0;
         const shapeType =
           layer.shapeKind === 'circle'
             ? pptx.ShapeType.ellipse
-            : layer.cornerRadius > 0
-              ? pptx.ShapeType.roundRect
-              : pptx.ShapeType.rect;
+            : layer.shapeKind === 'arrow-right'
+              ? pptx.ShapeType.rightArrow
+              : layer.shapeKind === 'arrow-up'
+                ? pptx.ShapeType.upArrow
+                : layer.shapeKind === 'triangle'
+                  ? pptx.ShapeType.triangle
+                  : layer.shapeKind === 'diamond'
+                    ? pptx.ShapeType.diamond
+                    : layer.shapeKind === 'hexagon'
+                      ? pptx.ShapeType.hexagon
+                      : layer.shapeKind === 'star'
+                        ? pptx.ShapeType.star5
+                        : layer.shapeKind === 'callout-bubble'
+                          ? pptx.ShapeType.wedgeRoundRectCallout
+                          : isRoundRect
+                            ? pptx.ShapeType.roundRect
+                            : pptx.ShapeType.rect;
 
         pptSlide.addShape(shapeType, {
           x: pxToIn(layer.x),
@@ -322,10 +350,9 @@ export async function exportToEditablePptx(
                   width: Math.max(0.5, pxToPt(layer.strokeWidth)),
                 }
               : { type: 'none' },
-          rectRadius:
-            layer.shapeKind !== 'circle' && layer.cornerRadius > 0
-              ? Math.min(0.5, layer.cornerRadius / Math.max(1, Math.min(layer.width, layer.height)))
-              : undefined,
+          rectRadius: isRoundRect
+            ? Math.min(0.5, layer.cornerRadius / Math.max(1, Math.min(layer.width, layer.height)))
+            : undefined,
         });
       } else if (layer.type === 'image') {
         pptSlide.addImage({

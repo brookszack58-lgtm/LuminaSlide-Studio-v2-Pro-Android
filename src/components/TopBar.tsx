@@ -1,20 +1,27 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowRight,
+  ArrowUp,
   Brush,
   Check,
   ChevronDown,
+  Circle,
   Columns2,
+  Diamond,
   Download,
   Eraser,
   FileText,
   FolderOpen,
+  Frame,
   Grid3x3,
+  Hexagon,
   History,
   ImagePlus,
   Layers,
   Loader2,
   Magnet,
   Maximize2,
+  MessageSquare,
   Mic,
   Minus,
   MousePointer2,
@@ -23,6 +30,7 @@ import {
   Pipette,
   Play,
   Plus,
+  RectangleHorizontal,
   Redo2,
   ScanText,
   Settings2,
@@ -31,6 +39,11 @@ import {
   Sparkles,
   Square,
   Stamp,
+  Star,
+  StickyNote,
+  Tag,
+  TrendingUp,
+  Triangle,
   Type,
   Undo2,
   Upload,
@@ -306,7 +319,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {addMenuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setAddMenuOpen(false)} />
-              <div className="absolute left-0 top-[calc(100%+6px)] w-64 bg-[#141820] border border-white/[0.12] rounded-xl shadow-2xl p-1.5 z-50">
+              <div className="absolute left-0 top-[calc(100%+6px)] w-72 max-h-[78vh] overflow-y-auto bg-[#141820] border border-white/[0.12] rounded-xl shadow-2xl p-1.5 z-50">
                 <button
                   id="btn-add-docs"
                   onClick={() => {
@@ -361,42 +374,63 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <FolderOpen className="w-3.5 h-3.5 text-[#10B981]" />
                   <span>Número de Párrafo (1., 2., 3.)</span>
                 </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('kicker')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Tag className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>Etiqueta / Kicker (Pill)</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('kpi-stat')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <TrendingUp className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>Dato KPI Gigante (94%)</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('callout')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <StickyNote className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <span>Nota Destacada (Callout)</span>
+                </button>
                 <div className="my-1.5 h-px bg-white/[0.07]" />
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Gráficos y recursos
+                  Gráficos y recursos (15)
                 </div>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddShape('divider')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Minus className="w-3.5 h-3.5 text-[#D4A853]" />
-                  <span>Línea divisoria fina</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddShape('highlighter')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Square className="w-3.5 h-3.5 text-[#E3BA68]" />
-                  <span>Resaltador translúcido</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddShape('rect')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Shapes className="w-3.5 h-3.5 text-[#94A3B8]" />
-                  <span>Tarjeta / Forma geométrica</span>
-                </button>
-                <button
-                  disabled={!hasSlides}
-                  onClick={() => handleAddShape('circle')}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
-                >
-                  <Shapes className="w-3.5 h-3.5 text-[#94A3B8]" />
-                  <span>Círculo decorativo</span>
-                </button>
+                <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+                  {[
+                    { id: 'divider' as ShapeKind, label: 'Línea fina', icon: <Minus className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'accent-bar' as ShapeKind, label: 'Barra lateral', icon: <RectangleHorizontal className="w-3.5 h-3.5 text-[#D4A853] rotate-90" /> },
+                    { id: 'highlighter' as ShapeKind, label: 'Resaltador', icon: <Square className="w-3.5 h-3.5 text-[#E3BA68]" /> },
+                    { id: 'pill' as ShapeKind, label: 'Cápsula / Pill', icon: <RectangleHorizontal className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'rect' as ShapeKind, label: 'Tarjeta', icon: <Shapes className="w-3.5 h-3.5 text-[#94A3B8]" /> },
+                    { id: 'glass-card' as ShapeKind, label: 'Panel Glass', icon: <Layers className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'frame' as ShapeKind, label: 'Marco', icon: <Frame className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'circle' as ShapeKind, label: 'Círculo', icon: <Circle className="w-3.5 h-3.5 text-[#94A3B8]" /> },
+                    { id: 'arrow-right' as ShapeKind, label: 'Flecha der.', icon: <ArrowRight className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'arrow-up' as ShapeKind, label: 'Flecha arriba', icon: <ArrowUp className="w-3.5 h-3.5 text-[#10B981]" /> },
+                    { id: 'triangle' as ShapeKind, label: 'Triángulo', icon: <Triangle className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'diamond' as ShapeKind, label: 'Rombo', icon: <Diamond className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                    { id: 'hexagon' as ShapeKind, label: 'Hexágono', icon: <Hexagon className="w-3.5 h-3.5 text-[#38BDF8]" /> },
+                    { id: 'star' as ShapeKind, label: 'Estrella', icon: <Star className="w-3.5 h-3.5 text-[#FDE047]" /> },
+                    { id: 'callout-bubble' as ShapeKind, label: 'Globo diálogo', icon: <MessageSquare className="w-3.5 h-3.5 text-[#D4A853]" /> },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      disabled={!hasSlides}
+                      onClick={() => handleAddShape(item.id)}
+                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-left text-[11px] text-[#E2E8F0] hover:bg-white/[0.08] border border-white/[0.04] disabled:opacity-35 disabled:pointer-events-none truncate"
+                    >
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
                 <button
                   disabled={!hasSlides}
                   onClick={() => {

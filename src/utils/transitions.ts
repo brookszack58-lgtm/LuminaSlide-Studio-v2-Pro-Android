@@ -34,6 +34,14 @@ const TRANSITION_MAP: Record<TransitionType, TransitionPresentationConfig> = {
     keepPreviousUnderneath: false,
     needsPerspective: false,
   },
+  'fade-white': {
+    id: 'fade-white',
+    enterClass: 'animate-fade-white',
+    exitClass: '',
+    durationMs: 740,
+    keepPreviousUnderneath: false,
+    needsPerspective: false,
+  },
   'ken-burns': {
     id: 'ken-burns',
     enterClass: 'animate-ken-burns-enter',
@@ -58,6 +66,30 @@ const TRANSITION_MAP: Record<TransitionType, TransitionPresentationConfig> = {
     keepPreviousUnderneath: true,
     needsPerspective: false,
   },
+  'slide-down': {
+    id: 'slide-down',
+    enterClass: 'animate-slide-down',
+    exitClass: 'animate-slide-down-out',
+    durationMs: 640,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'push-left': {
+    id: 'push-left',
+    enterClass: 'animate-push-left',
+    exitClass: 'animate-push-left-out',
+    durationMs: 640,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'cover-left': {
+    id: 'cover-left',
+    enterClass: 'animate-cover-left',
+    exitClass: 'animate-cover-left-out',
+    durationMs: 650,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
   'zoom-in': {
     id: 'zoom-in',
     enterClass: 'animate-zoom-in',
@@ -71,6 +103,14 @@ const TRANSITION_MAP: Record<TransitionType, TransitionPresentationConfig> = {
     enterClass: 'animate-zoom-out',
     exitClass: 'animate-zoom-out-out',
     durationMs: 660,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'swirl-zoom': {
+    id: 'swirl-zoom',
+    enterClass: 'animate-swirl-zoom',
+    exitClass: 'animate-swirl-zoom-out',
+    durationMs: 740,
     keepPreviousUnderneath: true,
     needsPerspective: false,
   },
@@ -90,11 +130,51 @@ const TRANSITION_MAP: Record<TransitionType, TransitionPresentationConfig> = {
     keepPreviousUnderneath: true,
     needsPerspective: false,
   },
+  'diagonal-wipe': {
+    id: 'diagonal-wipe',
+    enterClass: 'animate-diagonal-wipe',
+    exitClass: '',
+    durationMs: 720,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'blinds-vertical': {
+    id: 'blinds-vertical',
+    enterClass: 'animate-blinds-vertical',
+    exitClass: '',
+    durationMs: 740,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'iris-circle': {
+    id: 'iris-circle',
+    enterClass: 'animate-iris-circle',
+    exitClass: '',
+    durationMs: 760,
+    keepPreviousUnderneath: true,
+    needsPerspective: false,
+  },
+  'door-open': {
+    id: 'door-open',
+    enterClass: 'animate-door-open',
+    exitClass: 'animate-door-open-out',
+    durationMs: 800,
+    keepPreviousUnderneath: true,
+    needsPerspective: true,
+  },
   'flip-3d': {
     id: 'flip-3d',
     enterClass: 'animate-flip-3d',
     exitClass: 'animate-flip-3d-out',
     durationMs: 760,
+    keepPreviousUnderneath: true,
+    needsPerspective: true,
+  },
+  'cube-3d': {
+    id: 'cube-3d',
+    enterClass: 'animate-cube-3d',
+    exitClass: 'animate-cube-3d-out',
+    durationMs: 820,
     keepPreviousUnderneath: true,
     needsPerspective: true,
   },
@@ -119,13 +199,26 @@ export function getTransitionConfig(
     return TRANSITION_MAP.crossfade;
   }
 
-  // Reverse directional slide smoothly when navigating backward
-  if (options?.direction === 'backward' && id === 'slide-left') {
-    return {
-      ...base,
-      enterClass: 'animate-slide-right',
-      exitClass: 'animate-slide-right-out',
-    };
+  // Reverse directional transitions smoothly when navigating backward
+  if (options?.direction === 'backward') {
+    if (id === 'slide-left') {
+      return { ...base, enterClass: 'animate-slide-right', exitClass: 'animate-slide-right-out' };
+    }
+    if (id === 'push-left') {
+      return { ...base, enterClass: 'animate-push-right', exitClass: 'animate-push-right-out' };
+    }
+    if (id === 'cover-left') {
+      return { ...base, enterClass: 'animate-cover-right', exitClass: 'animate-cover-right-out' };
+    }
+    if (id === 'cube-3d') {
+      return { ...base, enterClass: 'animate-cube-3d-back', exitClass: 'animate-cube-3d-back-out' };
+    }
+    if (id === 'curtain-wipe') {
+      return { ...base, enterClass: 'animate-curtain-wipe-back' };
+    }
+    if (id === 'diagonal-wipe') {
+      return { ...base, enterClass: 'animate-diagonal-wipe-back' };
+    }
   }
 
   return base;

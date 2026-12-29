@@ -27,6 +27,7 @@ import {
   renderBaseAndRetouchCanvas,
 } from '../services/imagePipeline';
 import { extractScenePalette } from '../services/colorPalette';
+import { getShapePolygonPoints, isPolygonShape } from '../utils/shapeGeometry';
 
 interface SlideCanvasProps {
   store: StudioStore;
@@ -377,7 +378,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
           y: Math.round(ry),
           width: Math.round(rw),
           height: Math.round(rh),
-          feather: 8,
+          feather: store.brushSettings.feather ?? 6,
         });
         onNotify('Parche Inteligente aplicado', 'success');
       }
@@ -685,6 +686,38 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                         fillOpacity={s.fillOpacity}
                         stroke={s.strokeWidth > 0 ? s.stroke : undefined}
                         strokeWidth={s.strokeWidth}
+                        globalCompositeOperation={
+                          (s.blendMode || 'source-over') as GlobalCompositeOperation
+                        }
+                        onTransformEnd={(e) => {
+                          const node = e.target;
+                          const sx = node.scaleX();
+                          const sy = node.scaleY();
+                          node.scaleX(1);
+                          node.scaleY(1);
+                          store.updateLayer(s.id, {
+                            x: Math.round(node.x()),
+                            y: Math.round(node.y()),
+                            width: Math.max(16, Math.round(s.width * sx)),
+                            height: Math.max(16, Math.round(s.height * sy)),
+                            rotation: Math.round(node.rotation()),
+                          });
+                        }}
+                      />
+                    );
+                  }
+                  if (isPolygonShape(s.shapeKind)) {
+                    return (
+                      <Line
+                        key={s.id}
+                        {...commonProps}
+                        closed
+                        points={getShapePolygonPoints(s.shapeKind, s.width, s.height)}
+                        fill={s.fillOpacity > 0 ? s.fill : undefined}
+                        opacity={s.opacity * (s.fillOpacity > 0 ? Math.max(0.01, s.fillOpacity) : 1)}
+                        stroke={s.strokeWidth > 0 ? s.stroke : undefined}
+                        strokeWidth={s.strokeWidth}
+                        lineJoin="round"
                         globalCompositeOperation={
                           (s.blendMode || 'source-over') as GlobalCompositeOperation
                         }

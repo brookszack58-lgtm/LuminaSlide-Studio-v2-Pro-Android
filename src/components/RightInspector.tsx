@@ -23,6 +23,7 @@ import {
   Lock,
   Palette,
   Pipette,
+  Play,
   RotateCcw,
   ScanText,
   Sliders,
@@ -53,6 +54,7 @@ import {
 } from '../types/studio';
 import { STYLE_PRESETS, renderBaseAndRetouchCanvas } from '../services/imagePipeline';
 import { runOptionalAIInpaint } from '../services/inpainting';
+import { getTransitionConfig } from '../utils/transitions';
 
 interface RightInspectorProps {
   store: StudioStore;
@@ -99,6 +101,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onCloseMobile,
 }) => {
   const [aiBusy, setAiBusy] = useState(false);
+  const [transitionPreviewTick, setTransitionPreviewTick] = useState(0);
   const bgUploadRef = useRef<HTMLInputElement>(null);
 
   const slide = store.activeSlide;
@@ -356,6 +359,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       { id: 'giant-anchor', label: 'Ancla' },
       { id: 'quote', label: 'Cita' },
       { id: 'paragraph-num', label: 'Nº' },
+      { id: 'kicker', label: 'Etiqueta' },
+      { id: 'kpi-stat', label: 'KPI' },
+      { id: 'callout', label: 'Nota' },
     ];
 
     return (
@@ -368,7 +374,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <label className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
               Rol tipográfico
             </label>
-            <div className="grid grid-cols-5 gap-1">
+            <div className="grid grid-cols-4 gap-1">
               {roleButtons.map((rb) => (
                 <button
                   key={rb.id}
@@ -1001,6 +1007,69 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </button>
           </div>
 
+          <div className="space-y-1">
+            <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Limpieza rápida (1 clic)
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={!slide.baseImageSrc}
+                onClick={() => {
+                  store.applyCornerWatermarkPatch('bottom-right', false);
+                  onNotify('Marca inferior derecha limpiada', 'success');
+                }}
+                className="h-7 px-2 rounded bg-[#0E1117] hover:bg-white/[0.07] border border-white/[0.08] text-[10px] text-[#CBD5E1] disabled:opacity-40 truncate"
+              >
+                Marca Inf. Der.
+              </button>
+              <button
+                type="button"
+                disabled={!slide.baseImageSrc}
+                onClick={() => {
+                  store.applyCornerWatermarkPatch('bottom-right', true);
+                  onNotify('Marca inferior derecha limpiada en todas', 'success');
+                }}
+                className="h-7 px-2 rounded bg-[#0E1117] hover:bg-[#38BDF8]/15 border border-[#38BDF8]/30 text-[10px] text-[#7DD3FC] disabled:opacity-40 truncate"
+              >
+                En todas
+              </button>
+              <button
+                type="button"
+                disabled={!slide.baseImageSrc}
+                onClick={() => {
+                  store.applyCornerWatermarkPatch('bottom-left', false);
+                  onNotify('Marca inferior izquierda limpiada', 'success');
+                }}
+                className="h-7 px-2 rounded bg-[#0E1117] hover:bg-white/[0.07] border border-white/[0.08] text-[10px] text-[#CBD5E1] disabled:opacity-40 truncate"
+              >
+                Marca Inf. Izq.
+              </button>
+              <button
+                type="button"
+                disabled={!slide.baseImageSrc}
+                onClick={() => {
+                  store.optimizeImageReadability();
+                  onNotify('Nitidez y contraste de texto optimizados', 'success');
+                }}
+                className="h-7 px-2 rounded bg-[#0E1117] hover:bg-[#10B981]/15 border border-[#10B981]/30 text-[10px] text-[#6EE7B7] disabled:opacity-40 truncate"
+              >
+                Nitidez texto
+              </button>
+            </div>
+          </div>
+
+          {store.activeTool === 'smart-patch-rect' && (
+            <SliderRow
+              label="Suavizado borde"
+              value={store.brushSettings.feather ?? 6}
+              min={0}
+              max={24}
+              unit="px"
+              onChange={(v) => store.setBrushSettings((p) => ({ ...p, feather: v }))}
+            />
+          )}
+
           {store.activeTool === 'smart-patch-brush' && (
             <SliderRow
               label="Tamaño pincel"
@@ -1018,9 +1087,19 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 {store.cloneSource
                   ? `Origen (${Math.round(store.cloneSource.x)}, ${Math.round(
                       store.cloneSource.y
-                    )}). Pinta o Alt+Clic para cambiar.`
-                  : 'Alt+Clic sobre textura limpia para fijar el punto de clonado.'}
+                    )}). Pinta sobre el área a limpiar o cambia el punto.`
+                  : 'Toca sobre una zona limpia para fijar el punto de clonado y luego arrastra.'}
               </p>
+              <button
+                type="button"
+                onClick={() => {
+                  store.setCloneSource(null);
+                  onNotify('Toca la imagen para fijar el nuevo punto de clonado', 'info');
+                }}
+                className="w-full h-7 rounded bg-[#0E1117] hover:bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[10px] font-medium text-[#7DD3FC]"
+              >
+                Fijar nuevo origen (tocar imagen)
+              </button>
               <SliderRow
                 label="Radio"
                 value={store.brushSettings.radius}
@@ -1116,9 +1195,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {/* Estilos Wow Presets + Apply to All */}
         <section className="space-y-2 pt-2 border-t border-white/[0.07]">
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-            <Sparkles className="w-3 h-3 text-[#D4A853]" />
-            <span>Estilos Wow</span>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+              <Sparkles className="w-3 h-3 text-[#D4A853]" />
+              <span>Estilos Wow</span>
+            </div>
+            <span className="text-[9.5px] font-mono text-[#D4A853] bg-[#D4A853]/12 border border-[#D4A853]/30 px-1.5 py-0.5 rounded-full">
+              {STYLE_PRESETS.length}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             {STYLE_PRESETS.map((preset) => {
@@ -1404,17 +1488,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           />
         </section>
 
-        <section className="space-y-1.5 pt-2 border-t border-white/[0.07]">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-            Transición en vivo (esta lámina)
+        <section className="space-y-2 pt-2 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+              Transición en vivo (esta lámina)
+            </div>
+            <span className="text-[9.5px] font-mono text-[#38BDF8] bg-[#38BDF8]/12 border border-[#38BDF8]/30 px-1.5 py-0.5 rounded-full shrink-0">
+              {TRANSITION_OPTIONS.length} efectos
+            </span>
           </div>
           <select
             value={slide.transitionOverride || ''}
-            onChange={(e) =>
+            onChange={(e) => {
               store.updateSlideTransition(
                 (e.target.value || undefined) as TransitionType | undefined
-              )
-            }
+              );
+              setTransitionPreviewTick((n) => n + 1);
+            }}
             className="studio-select w-full h-8 rounded-md px-2 text-[11px] outline-none"
           >
             <option value="">Usar transición global</option>
@@ -1424,6 +1514,71 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </option>
             ))}
           </select>
+
+          {(() => {
+            const effectiveTr: TransitionType =
+              slide.transitionOverride || store.project.defaultTransition || 'crossfade';
+            const trCfg = getTransitionConfig(effectiveTr, { direction: 'forward' });
+            return (
+              <div className="space-y-1.5">
+                <div
+                  className="relative w-full aspect-video rounded-lg overflow-hidden border border-white/[0.1] bg-[#090B0E]"
+                  style={trCfg.needsPerspective ? { perspective: '420px' } : undefined}
+                >
+                  {trCfg.keepPreviousUnderneath && (
+                    <div
+                      key={`prev-${transitionPreviewTick}`}
+                      className={`absolute inset-0 bg-gradient-to-br from-[#1E293B] via-[#0F172A] to-[#020617] flex items-center justify-center ${trCfg.exitClass}`}
+                    >
+                      <span className="text-[10px] font-mono text-white/45 tracking-wider">
+                        LÁMINA A
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    key={`curr-${transitionPreviewTick}-${effectiveTr}`}
+                    className={`absolute inset-0 bg-gradient-to-br from-[#3B2A12] via-[#1B1610] to-[#0B0D12] border border-[#D4A853]/35 flex flex-col items-center justify-center ${trCfg.enterClass}`}
+                  >
+                    <span className="text-[11px] font-semibold text-[#F3CF86] tracking-wide">
+                      LÁMINA B
+                    </span>
+                    <span className="text-[9px] text-[#CBD5E1]/80 mt-0.5">
+                      {TRANSITION_OPTIONS.find((o) => o.value === effectiveTr)?.shortLabel || 'Fundido'}
+                      {trCfg.durationMs > 0 ? ` · ${trCfg.durationMs}ms` : ' · instantáneo'}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setTransitionPreviewTick((n) => n + 1)}
+                    className="studio-btn h-7 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#38BDF8]/35 text-[10.5px] font-medium text-[#7DD3FC] inline-flex items-center justify-center gap-1"
+                  >
+                    <Play className="w-3 h-3" />
+                    Probar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen =
+                        slide.transitionOverride || store.project.defaultTransition || 'crossfade';
+                      store.updateProjectMeta({ defaultTransition: chosen });
+                      onNotify(
+                        `Transición «${
+                          TRANSITION_OPTIONS.find((o) => o.value === chosen)?.shortLabel || chosen
+                        }» aplicada como global`,
+                        'success'
+                      );
+                    }}
+                    className="studio-btn h-7 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.1] text-[10.5px] font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1"
+                  >
+                    <CheckCheck className="w-3 h-3 text-[#10B981]" />
+                    Aplicar global
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </section>
 
         <section className="flex items-center justify-between pt-2 border-t border-white/[0.07] pb-2">
