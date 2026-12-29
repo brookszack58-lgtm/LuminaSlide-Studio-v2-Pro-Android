@@ -1,0 +1,388 @@
+export const CANVAS_WIDTH = 1920;
+export const CANVAS_HEIGHT = 1080;
+
+export type ActiveTool =
+  | 'select'
+  | 'smart-patch-rect'
+  | 'smart-patch-brush'
+  | 'clone-stamp'
+  | 'eyedropper'
+  | 'pan-crop'
+  | 'camera-waypoint';
+
+export type BlendMode =
+  | 'source-over'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'soft-light'
+  | 'color-dodge'
+  | 'difference';
+
+export const BLEND_MODE_OPTIONS: Array<{ value: BlendMode; label: string }> = [
+  { value: 'source-over', label: 'Normal' },
+  { value: 'multiply', label: 'Multiplicar' },
+  { value: 'screen', label: 'Trama (Screen)' },
+  { value: 'overlay', label: 'Superponer (Overlay)' },
+  { value: 'soft-light', label: 'Luz Suave' },
+  { value: 'color-dodge', label: 'Sobreexponer' },
+  { value: 'difference', label: 'Diferencia' },
+];
+
+export type PresetId =
+  | 'none'
+  | 'obsidiana-oro'
+  | 'museo-calido'
+  | 'cine-nocturno'
+  | 'editorial-minimal'
+  | 'alto-contraste';
+
+export type ScrimDirection = 'none' | 'left' | 'bottom' | 'top' | 'radial' | 'full';
+export type ScrimTone = 'dark' | 'light';
+export type TransitionType =
+  | 'cut'
+  | 'crossfade'
+  | 'fade-black'
+  | 'ken-burns'
+  | 'slide-left'
+  | 'slide-up'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'blur-dissolve'
+  | 'curtain-wipe'
+  | 'flip-3d';
+
+export const TRANSITION_OPTIONS: Array<{
+  value: TransitionType;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'cut', label: 'Corte seco', shortLabel: 'Corte seco' },
+  { value: 'crossfade', label: 'Fundido cinematográfico', shortLabel: 'Fundido' },
+  { value: 'fade-black', label: 'Fundido a negro', shortLabel: 'Fundido a negro' },
+  { value: 'ken-burns', label: 'Efecto Ken Burns', shortLabel: 'Ken Burns' },
+  { value: 'slide-left', label: 'Deslizar lateral', shortLabel: 'Deslizar lateral' },
+  { value: 'slide-up', label: 'Elevación suave', shortLabel: 'Elevación suave' },
+  { value: 'zoom-in', label: 'Zoom cinematográfico', shortLabel: 'Zoom entrada' },
+  { value: 'zoom-out', label: 'Alejamiento editorial', shortLabel: 'Zoom salida' },
+  { value: 'blur-dissolve', label: 'Enfoque suave (Blur)', shortLabel: 'Enfoque (Blur)' },
+  { value: 'curtain-wipe', label: 'Cortina horizontal', shortLabel: 'Cortina' },
+  { value: 'flip-3d', label: 'Giro 3D', shortLabel: 'Giro 3D' },
+];
+
+export type TextRole =
+  | 'title'
+  | 'subtitle'
+  | 'giant-anchor'
+  | 'quote'
+  | 'paragraph-num'
+  | 'body';
+
+export interface SmartPatchRectOp {
+  id: string;
+  kind: 'smart-patch-rect';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  feather: number;
+}
+
+export interface SmartPatchBrushOp {
+  id: string;
+  kind: 'smart-patch-brush';
+  points: number[];
+  radius: number;
+}
+
+export interface CloneStampOp {
+  id: string;
+  kind: 'clone-stamp';
+  sourceX: number;
+  sourceY: number;
+  points: number[];
+  radius: number;
+  hardness: number;
+  opacity: number;
+}
+
+export interface AIInpaintOp {
+  id: string;
+  kind: 'ai-inpaint';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  patchDataUrl: string;
+  prompt: string;
+}
+
+export interface SmartPatchMultiRectOp {
+  id: string;
+  kind: 'smart-patch-multi-rect';
+  rects: Array<{ x: number; y: number; width: number; height: number }>;
+}
+
+export type RetouchOperation =
+  | SmartPatchRectOp
+  | SmartPatchMultiRectOp
+  | SmartPatchBrushOp
+  | CloneStampOp
+  | AIInpaintOp;
+
+export interface ImageAdjustments {
+  brightness: number; // -100..100
+  contrast: number; // -100..100
+  saturation: number; // -100..100
+  temperature: number; // -100..100
+  sharpness: number; // 0..100
+  vignette: number; // 0..100
+  grain: number; // 0..100
+  presetId: PresetId;
+  panX: number;
+  panY: number;
+  zoom: number;
+  fitMode: 'cover' | 'contain';
+}
+
+export interface ScrimConfig {
+  direction: ScrimDirection;
+  tone: ScrimTone;
+  intensity: number; // 0..100
+}
+
+export interface CameraWaypoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TextLayer {
+  id: string;
+  type: 'text';
+  role: TextRole;
+  name: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  rotation: number;
+  opacity: number; // 0..1
+  locked: boolean;
+  visible: boolean;
+  blendMode?: BlendMode;
+  buildStep?: number; // 0 = on entry, 1..9 = progressive click reveal
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  fontStyle: 'normal' | 'italic';
+  uppercase: boolean;
+  align: 'left' | 'center' | 'right';
+  lineHeight: number;
+  letterSpacing: number;
+  color: string;
+  shadowEnabled: boolean;
+  shadowColor: string;
+  shadowBlur: number;
+  shadowOffsetX: number;
+  shadowOffsetY: number;
+  outlineEnabled: boolean;
+  outlineColor: string;
+  outlineWidth: number;
+  bgEnabled: boolean;
+  bgColor: string;
+  bgOpacity: number; // 0..1
+  bgRadius: number;
+  bgPadding: number;
+  bgBorderColor: string;
+  bgBorderWidth: number;
+  badgeNumber?: number;
+}
+
+export type ShapeKind = 'divider' | 'rect' | 'circle' | 'highlighter';
+
+export interface ShapeLayer {
+  id: string;
+  type: 'shape';
+  shapeKind: ShapeKind;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  locked: boolean;
+  visible: boolean;
+  blendMode?: BlendMode;
+  buildStep?: number;
+  fill: string;
+  fillOpacity: number;
+  stroke: string;
+  strokeWidth: number;
+  cornerRadius: number;
+}
+
+export interface ImageOverlayLayer {
+  id: string;
+  type: 'image';
+  name: string;
+  src: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  locked: boolean;
+  visible: boolean;
+  blendMode?: BlendMode;
+  buildStep?: number;
+  shadowEnabled: boolean;
+}
+
+export type SlideLayer = TextLayer | ShapeLayer | ImageOverlayLayer;
+
+export interface ScriptParagraph {
+  id: string;
+  text: string;
+}
+
+export interface Slide {
+  id: string;
+  title: string;
+  backgroundColor: string;
+  baseImageSrc: string | null;
+  naturalWidth: number;
+  naturalHeight: number;
+  adjustments: ImageAdjustments;
+  scrim: ScrimConfig;
+  retouchOps: RetouchOperation[];
+  layers: SlideLayer[];
+  script: ScriptParagraph[];
+  transitionOverride?: TransitionType;
+  cameraWaypoints?: CameraWaypoint[];
+  extractedPalette?: string[];
+  thumbnailCache?: string;
+}
+
+export interface ProjectData {
+  id: string;
+  name: string;
+  updatedAt: number;
+  defaultTransition: TransitionType;
+  showThirdsGrid: boolean;
+  snapToGuides: boolean;
+  slides: Slide[];
+}
+
+export interface ProjectSnapshot {
+  id: string;
+  name: string;
+  createdAt: number;
+  slideCount: number;
+  project: ProjectData;
+}
+
+export type OcrBlockAction = 'to-layer' | 'to-script' | 'erase-only' | 'ignore';
+
+export interface DetectedOcrBlock {
+  id: string;
+  text: string;
+  originalText?: string;
+  confidence: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  estimatedFontSize: number;
+  sampledColor: string;
+  action: OcrBlockAction;
+  lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
+}
+
+export interface BrushSettings {
+  radius: number;
+  hardness: number;
+  opacity: number;
+}
+
+export interface AISettings {
+  provider: 'gemini' | 'openai' | 'stability';
+  apiKey: string;
+  defaultPrompt: string;
+}
+
+export interface StylePreset {
+  id: PresetId;
+  name: string;
+  subtitle: string;
+  swatch: string;
+  adjustments: Partial<ImageAdjustments>;
+  scrim?: Partial<ScrimConfig>;
+}
+
+export const FONT_OPTIONS = [
+  { label: 'Inter', value: 'Inter', category: 'Sans moderna' },
+  { label: 'Playfair Display', value: 'Playfair Display', category: 'Editorial serif' },
+  { label: 'Cinzel', value: 'Cinzel', category: 'Monumental' },
+  { label: 'Montserrat', value: 'Montserrat', category: 'Geométrica' },
+  { label: 'Cormorant Garamond', value: 'Cormorant Garamond', category: 'Clásica fina' },
+  { label: 'Space Grotesk', value: 'Space Grotesk', category: 'Contemporánea' },
+  { label: 'Roboto', value: 'Roboto', category: 'Neutra clara' },
+  { label: 'JetBrains Mono', value: 'JetBrains Mono', category: 'Monoespaciada' },
+];
+
+export const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  temperature: 0,
+  sharpness: 0,
+  vignette: 0,
+  grain: 0,
+  presetId: 'none',
+  panX: 0,
+  panY: 0,
+  zoom: 1,
+  fitMode: 'cover',
+};
+
+export const DEFAULT_SCRIM: ScrimConfig = {
+  direction: 'none',
+  tone: 'dark',
+  intensity: 55,
+};
+
+export const SCRIPT_CUES = [
+  { tag: '[Pausa 2s]', color: '#D4A853', bg: 'rgba(212, 168, 83, 0.16)' },
+  { tag: '[Pregunta a la sala]', color: '#38BDF8', bg: 'rgba(56, 189, 248, 0.16)' },
+  { tag: '[Señala pantalla]', color: '#10B981', bg: 'rgba(16, 185, 129, 0.16)' },
+  { tag: '[Énfasis]', color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.18)' },
+];
+
+export function createId(prefix = 'id'): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
+}
+
+export function estimateSlideSeconds(script: ScriptParagraph[]): number {
+  const joined = script.map((p) => p.text).join(' ');
+  const pauses = (joined.match(/\[Pausa\s*2s\]/gi) || []).length * 2;
+  const questions = (joined.match(/\[Pregunta a la sala\]/gi) || []).length * 6;
+  const cleanWords = joined
+    .replace(/\[[^\]]+\]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+  if (cleanWords === 0 && pauses === 0 && questions === 0) return 0;
+  return Math.max(5, Math.round((cleanWords / 135) * 60 + pauses + questions));
+}
+
+export function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}

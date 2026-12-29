@@ -1,0 +1,836 @@
+import type { CameraWaypoint, ProjectData, TransitionType } from '../types/studio';
+import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../types/studio';
+import { renderFullSlideToCanvas } from './exporters';
+import {
+  DEFAULT_FACECAM_CONFIG,
+  computeFacecamRect,
+  createBeautyScratchBuffers,
+  drawBeautifiedCameraFrame,
+  drawProcessedFacecamToContext,
+  type FacecamConfig,
+} from '../utils/cameraBeauty';
+import { aiCameraEngine } from './aiCameraEngine';
+import { injectWebmDuration } from '../utils/webmDuration';
+import { saveBlobCrossPlatform } from '../utils/nativeBridge';
+
+export type RecordingSourceMode = 'stage' | 'screen';
+
+export interface LiveStrokeFrame {
+  color: string;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface LiveRecordingFrameState {
+  currentCanvas: HTMLCanvasElement | null;
+  previousCanvas: HTMLCanvasElement | null;
+  transition: TransitionType;
+  transitionStartMs: number;
+  transitionDurationMs: number;
+  direction: 'forward' | 'backward';
+  blackout: boolean;
+  cameraWaypoint: CameraWaypoint | null;
+  stageTool: 'none' | 'laser' | 'spotlight' | 'draw';
+  pointer: { nx: number; ny: number } | null;
+  strokes: LiveStrokeFrame[];
+  facecamVideo: HTMLVideoElement | null;
+  facecamConfig: FacecamConfig;
+}
+
+export interface CompletedRecording {
+  blob: Blob;
+  url: string;
+  durationMs: number;
+  mimeType: string;
+  fileExt: 'webm' | 'mp4';
+  hasAudio: boolean;
+  hasMicAudio: boolean;
+  hasSystemAudio: boolean;
+  mode: RecordingSourceMode;
+  fileName: string;
+}
+
+export interface LiveStudioRecordingHandle {
+  stop: () => Promise<CompletedRecording>;
+  getElapsedMs: () => number;
+  /** Live normalized voice/audio VU meter level 0..1 */
+  getAudioLevel: () => number;
+  hasMicAudio: boolean;
+  hasSystemAudio: boolean;
+  micWarning: string | null;
+  mode: RecordingSourceMode;
+}
+
+function pickSupportedMime(withAudio: boolean): string {
+  const candidates = withAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm',
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4',
+      ]
+    : [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ];
+
+  for (const mime of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return '';
+}
+
+function sanitizeFileBase(name: string): string {
+  return (
+    (name || 'LuminaSlide')
+      .trim()
+      .replace(/[^\p{L}\p{N}\-_\s]/gu, '')
+      .replace(/\s+/g, '_')
+      .slice(0, 64) || 'LuminaSlide'
+  );
+}
+
+export function downloadVideoBlob(blob: Blob, filename: string) {
+  void saveBlobCrossPlatform(blob, filename, true);
+}
+
+/**
+ * Draws a transition frame between `prev` and `curr` onto `ctx` (width x height).
+ */
+function drawTransitionFrame(
+  ctx: CanvasRenderingContext2D,
+  prev: HTMLCanvasElement | null,
+  curr: HTMLCanvasElement,
+  width: number,
+  height: number,
+  transition: TransitionType,
+  rawP: number,
+  direction: 'forward' | 'backward'
+) {
+  const p = 1 - Math.pow(1 - Math.max(0, Math.min(1, rawP)), 3);
+  const sign = direction === 'backward' ? -1 : 1;
+
+  if (!prev || transition === 'cut' || rawP >= 1) {
+    ctx.drawImage(curr, 0, 0, width, height);
+    return;
+  }
+
+  if (transition === 'fade-black') {
+    if (rawP < 0.45) {
+      ctx.globalAlpha = Math.max(0, 1 - rawP / 0.45);
+      ctx.drawImage(prev, 0, 0, width, height);
+    } else {
+      ctx.globalAlpha = Math.min(1, (rawP - 0.45) / 0.55);
+      ctx.drawImage(curr, 0, 0, width, height);
+    }
+  } else if (transition === 'slide-left') {
+    ctx.globalAlpha = 1 - p * 0.7;
+    ctx.drawImage(prev, -width * 0.25 * p * sign, 0, width, height);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(curr, width * (1 - p) * sign, 0, width, height);
+  } else if (transition === 'slide-up') {
+    ctx.globalAlpha = 1 - p;
+    ctx.drawImage(prev, 0, -height * 0.08 * p * sign, width, height);
+    ctx.globalAlpha = p;
+    ctx.drawImage(curr, 0, height * 0.16 * (1 - p) * sign, width, height);
+  } else if (transition === 'zoom-in') {
+    ctx.globalAlpha = 1 - p;
+    const prevScale = 1 + 0.08 * p;
+    ctx.drawImage(
+      prev,
+      (width - width * prevScale) / 2,
+      (height - height * prevScale) / 2,
+      width * prevScale,
+      height * prevScale
+    );
+    ctx.globalAlpha = p;
+    const currScale = 0.9 + 0.1 * p;
+    ctx.drawImage(
+      curr,
+      (width - width * currScale) / 2,
+      (height - height * currScale) / 2,
+      width * currScale,
+      height * currScale
+    );
+  } else if (transition === 'zoom-out') {
+    ctx.globalAlpha = 1 - p;
+    const prevScale = 1 - 0.08 * p;
+    ctx.drawImage(
+      prev,
+      (width - width * prevScale) / 2,
+      (height - height * prevScale) / 2,
+      width * prevScale,
+      height * prevScale
+    );
+    ctx.globalAlpha = p;
+    const currScale = 1.1 - 0.1 * p;
+    ctx.drawImage(
+      curr,
+      (width - width * currScale) / 2,
+      (height - height * currScale) / 2,
+      width * currScale,
+      height * currScale
+    );
+  } else if (transition === 'curtain-wipe') {
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.save();
+    ctx.beginPath();
+    if (direction === 'backward') {
+      ctx.rect(width * (1 - p), 0, width * p, height);
+    } else {
+      ctx.rect(0, 0, width * p, height);
+    }
+    ctx.clip();
+    ctx.drawImage(curr, 0, 0, width, height);
+    ctx.restore();
+  } else if (transition === 'flip-3d') {
+    if (rawP < 0.5) {
+      const sx = Math.max(0.02, Math.cos((rawP / 0.5) * (Math.PI / 2)));
+      ctx.save();
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(sx, 0.95 + 0.05 * sx);
+      ctx.drawImage(prev, -width / 2, -height / 2, width, height);
+      ctx.restore();
+    } else {
+      const sx = Math.max(0.02, Math.sin(((rawP - 0.5) / 0.5) * (Math.PI / 2)));
+      ctx.save();
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(sx, 0.95 + 0.05 * sx);
+      ctx.drawImage(curr, -width / 2, -height / 2, width, height);
+      ctx.restore();
+    }
+  } else if (transition === 'blur-dissolve') {
+    ctx.save();
+    ctx.filter = `blur(${((1 - p) * 10).toFixed(1)}px)`;
+    ctx.globalAlpha = 1 - p;
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.globalAlpha = p;
+    ctx.drawImage(curr, 0, 0, width, height);
+    ctx.filter = 'none';
+    ctx.restore();
+  } else {
+    // crossfade / ken-burns
+    ctx.globalAlpha = 1;
+    ctx.drawImage(prev, 0, 0, width, height);
+    ctx.globalAlpha = p;
+    ctx.drawImage(curr, 0, 0, width, height);
+  }
+}
+
+function drawStageOverlaysToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  state: Pick<LiveRecordingFrameState, 'stageTool' | 'pointer' | 'strokes'>
+) {
+  // 1) Freehand strokes
+  if (state.strokes.length > 0) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(4, Math.round(width * 0.0055));
+    for (const stroke of state.strokes) {
+      if (stroke.points.length === 0) continue;
+      ctx.strokeStyle = stroke.color;
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x * width, stroke.points[0].y * height);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x * width, stroke.points[i].y * height);
+      }
+      if (stroke.points.length === 1) {
+        ctx.lineTo(stroke.points[0].x * width + 0.5, stroke.points[0].y * height + 0.5);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 2) Spotlight halo
+  if (state.stageTool === 'spotlight' && state.pointer) {
+    const px = state.pointer.nx * width;
+    const py = state.pointer.ny * height;
+    const radius = Math.round(height * 0.24);
+    const grad = ctx.createRadialGradient(px, py, radius * 0.2, px, py, radius * 1.45);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.6, 'rgba(0,0,0,0.22)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.84)');
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  // 3) Glowing Laser Pointer
+  if (state.stageTool === 'laser' && state.pointer) {
+    const px = state.pointer.nx * width;
+    const py = state.pointer.ny * height;
+    ctx.save();
+    ctx.shadowColor = 'rgba(239, 68, 68, 0.9)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+export interface StartLiveStudioRecordingOptions {
+  projectName: string;
+  mode: RecordingSourceMode;
+  includeMic: boolean;
+  getFrameState: () => LiveRecordingFrameState;
+  onExternalStop?: () => void;
+}
+
+/**
+ * Starts a reliable 1280×720 30fps live studio recording:
+ * - Continuously paints frames into a dedicated compositor canvas (fixes 0s / blank WebM bugs)
+ * - Supports Clean 16:9 Presentation Stage OR Screen/Tab capture (`getDisplayMedia`)
+ * - Composites the live beautified Facecam PiP overlay into the video
+ * - Mixes Microphone voice (+ optional Tab/System audio) via Web Audio API with live VU meter
+ * - Injects accurate EBML Duration into WebM output so all players display real minutes:seconds
+ */
+export async function startLiveStudioRecording(
+  options: StartLiveStudioRecordingOptions
+): Promise<LiveStudioRecordingHandle> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Tu navegador no admite grabación de video (MediaRecorder).');
+  }
+
+  const width = 1280;
+  const height = 720;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const ctx = outCanvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el lienzo de grabación.');
+  }
+
+  let displayStream: MediaStream | null = null;
+  let displayVideo: HTMLVideoElement | null = null;
+  let micStream: MediaStream | null = null;
+  let hasMicAudio = false;
+  let hasSystemAudio = false;
+  let micWarning: string | null = null;
+
+  // 1) If Screen/Tab recording mode is selected, request display capture first
+  if (options.mode === 'screen') {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error(
+        'Tu navegador no permite grabar pantalla aquí. Usa el modo "Escena 16:9 Limpia".'
+      );
+    }
+    try {
+      const displayConstraints: DisplayMediaStreamOptions & {
+        preferCurrentTab?: boolean;
+        selfBrowserSurface?: string;
+      } = {
+        video: {
+          frameRate: { ideal: 30, max: 60 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: true,
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+      };
+      displayStream = await navigator.mediaDevices.getDisplayMedia(displayConstraints);
+      displayVideo = document.createElement('video');
+      displayVideo.srcObject = displayStream;
+      displayVideo.muted = true;
+      displayVideo.playsInline = true;
+      await displayVideo.play().catch(() => {});
+
+      const videoTrack = displayStream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          options.onExternalStop?.();
+        };
+      }
+    } catch (err) {
+      const msg =
+        err instanceof DOMException && err.name === 'NotAllowedError'
+          ? 'Se canceló la selección de pantalla/pestaña.'
+          : 'No se pudo iniciar la captura de pantalla. Prueba con "Escena 16:9 Limpia".';
+      throw new Error(msg);
+    }
+  }
+
+  // 2) Capture microphone audio if requested
+  if (options.includeMic) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      micWarning = 'El navegador no soporta captura de micrófono. Se grabará solo video.';
+    } else {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        hasMicAudio = micStream.getAudioTracks().length > 0;
+      } catch (err) {
+        hasMicAudio = false;
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          micWarning = 'Permiso de micrófono denegado. Se grabará sin tu voz.';
+        } else if (err instanceof DOMException && err.name === 'NotFoundError') {
+          micWarning = 'No se encontró un micrófono conectado. Se grabará solo video.';
+        } else {
+          micWarning = 'No se pudo activar el micrófono. Se grabará solo video.';
+        }
+      }
+    }
+  }
+
+  // 3) Set up Web Audio mixer + live VU analyser
+  let audioCtx: AudioContext | null = null;
+  let analyser: AnalyserNode | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  let analyserData: Uint8Array<ArrayBuffer> | null = null;
+
+  const displayAudioTracks = displayStream?.getAudioTracks() || [];
+  hasSystemAudio = displayAudioTracks.length > 0;
+  const hasAnyAudio = hasMicAudio || hasSystemAudio;
+
+  if (hasAnyAudio && typeof AudioContext !== 'undefined') {
+    try {
+      audioCtx = new AudioContext();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+      audioDest = audioCtx.createMediaStreamDestination();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+
+      if (micStream && hasMicAudio) {
+        const micSource = audioCtx.createMediaStreamSource(micStream);
+        const micGain = audioCtx.createGain();
+        micGain.gain.value = 1.15;
+        micSource.connect(micGain);
+        micGain.connect(analyser);
+        micGain.connect(audioDest);
+      }
+
+      if (displayStream && hasSystemAudio) {
+        const sysStream = new MediaStream(displayAudioTracks);
+        const sysSource = audioCtx.createMediaStreamSource(sysStream);
+        const sysGain = audioCtx.createGain();
+        sysGain.gain.value = 0.9;
+        sysSource.connect(sysGain);
+        sysGain.connect(analyser);
+        sysGain.connect(audioDest);
+      }
+    } catch {
+      // Fallback: attach raw audio track directly if AudioContext fails
+      audioCtx = null;
+      audioDest = null;
+      analyser = null;
+    }
+  }
+
+  // Smooth camera 2.5D interpolation state inside the compositor
+  let camScale = 1;
+  let camTx = 0;
+  let camTy = 0;
+  const beautyBuffers = createBeautyScratchBuffers();
+
+  const paintFrame = () => {
+    const state = options.getFrameState();
+
+    ctx.save();
+    ctx.fillStyle = '#07090D';
+    ctx.fillRect(0, 0, width, height);
+
+    if (options.mode === 'screen' && displayVideo && displayVideo.readyState >= 2) {
+      // Letterbox/contain draw of captured screen/tab
+      const vw = displayVideo.videoWidth || width;
+      const vh = displayVideo.videoHeight || height;
+      const scale = Math.min(width / vw, height / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const dx = (width - dw) / 2;
+      const dy = (height - dh) / 2;
+      ctx.drawImage(displayVideo, dx, dy, dw, dh);
+    } else if (state.blackout) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, height);
+    } else if (state.currentCanvas) {
+      // Smoothly lerp 2.5D virtual camera transform
+      const wp = state.cameraWaypoint;
+      const targetScale = wp
+        ? Math.max(1, Math.min(4.2, CANVAS_WIDTH / Math.max(160, wp.width)))
+        : 1;
+      const targetTx = wp
+        ? ((CANVAS_WIDTH / 2 - (wp.x + wp.width / 2)) / CANVAS_WIDTH) * width
+        : 0;
+      const targetTy = wp
+        ? ((CANVAS_HEIGHT / 2 - (wp.y + wp.height / 2)) / CANVAS_HEIGHT) * height
+        : 0;
+      camScale += (targetScale - camScale) * 0.16;
+      camTx += (targetTx - camTx) * 0.16;
+      camTy += (targetTy - camTy) * 0.16;
+
+      ctx.save();
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(camScale, camScale);
+      ctx.translate(camTx - width / 2, camTy - height / 2);
+
+      const elapsedTrans = performance.now() - state.transitionStartMs;
+      const dur = Math.max(1, state.transitionDurationMs);
+      const rawP = state.previousCanvas && elapsedTrans < dur ? elapsedTrans / dur : 1;
+
+      drawTransitionFrame(
+        ctx,
+        state.previousCanvas,
+        state.currentCanvas,
+        width,
+        height,
+        state.transition,
+        rawP,
+        state.direction
+      );
+      ctx.restore();
+
+      // Stage overlays (draw strokes, spotlight, laser)
+      drawStageOverlaysToCanvas(ctx, width, height, state);
+    }
+
+    // Composite live AI-beautified & virtual-background Facecam PiP overlay
+    if (
+      state.facecamConfig.enabled &&
+      state.facecamVideo &&
+      state.facecamVideo.readyState >= 2
+    ) {
+      const rect = computeFacecamRect(width, height, state.facecamConfig);
+      const processed = aiCameraEngine.processFrame(state.facecamVideo, state.facecamConfig);
+      if (processed) {
+        drawProcessedFacecamToContext(ctx, processed, rect, {
+          transparentCutout: state.facecamConfig.virtualBg.mode === 'transparent',
+          drawFrameBorder: state.facecamConfig.virtualBg.mode !== 'transparent',
+        });
+      } else {
+        drawBeautifiedCameraFrame(
+          ctx,
+          state.facecamVideo,
+          rect,
+          state.facecamConfig,
+          beautyBuffers
+        );
+      }
+    }
+
+    ctx.restore();
+  };
+
+  // Paint initial frame synchronously BEFORE captureStream so track starts with real pixels
+  paintFrame();
+
+  const canvasStream = outCanvas.captureStream(30);
+  const combinedStream = new MediaStream();
+  canvasStream.getVideoTracks().forEach((t) => combinedStream.addTrack(t));
+
+  if (audioDest && audioDest.stream.getAudioTracks().length > 0) {
+    audioDest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+  } else if (micStream && hasMicAudio) {
+    micStream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+  } else if (displayAudioTracks.length > 0) {
+    combinedStream.addTrack(displayAudioTracks[0]);
+  }
+
+  const hasAudioTrack = combinedStream.getAudioTracks().length > 0;
+  const preferredMime = pickSupportedMime(hasAudioTrack);
+
+  let recorder: MediaRecorder;
+  try {
+    const recOpts: MediaRecorderOptions = {
+      videoBitsPerSecond: 4_500_000,
+      audioBitsPerSecond: hasAudioTrack ? 128_000 : undefined,
+    };
+    if (preferredMime) recOpts.mimeType = preferredMime;
+    recorder = new MediaRecorder(combinedStream, recOpts);
+  } catch {
+    recorder = new MediaRecorder(combinedStream);
+  }
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) {
+      chunks.push(ev.data);
+    }
+  };
+
+  // Start continuous 30fps paint loop
+  const frameIntervalId = window.setInterval(paintFrame, 33);
+  const startedAt = performance.now();
+  recorder.start(250);
+
+  let stopPromise: Promise<CompletedRecording> | null = null;
+
+  const cleanupResources = () => {
+    window.clearInterval(frameIntervalId);
+    canvasStream.getTracks().forEach((t) => t.stop());
+    micStream?.getTracks().forEach((t) => t.stop());
+    displayStream?.getTracks().forEach((t) => t.stop());
+    if (displayVideo) {
+      displayVideo.srcObject = null;
+    }
+    if (audioCtx && audioCtx.state !== 'closed') {
+      audioCtx.close().catch(() => {});
+    }
+  };
+
+  const stop = (): Promise<CompletedRecording> => {
+    if (stopPromise) return stopPromise;
+
+    stopPromise = new Promise<CompletedRecording>((resolve) => {
+      const durationMs = Math.max(500, Math.round(performance.now() - startedAt));
+
+      const finalize = async () => {
+        cleanupResources();
+        const actualMime =
+          recorder.mimeType || preferredMime || (chunks[0] instanceof Blob ? chunks[0].type : '') || 'video/webm';
+        const isMp4 = actualMime.toLowerCase().includes('mp4');
+        const rawBlob = new Blob(chunks, { type: actualMime });
+        const finalBlob = isMp4 ? rawBlob : await injectWebmDuration(rawBlob, durationMs);
+        const fileExt: 'webm' | 'mp4' = isMp4 ? 'mp4' : 'webm';
+        const suffix = options.mode === 'screen' ? 'Pantalla' : 'EnVivo';
+        const fileName = `${sanitizeFileBase(options.projectName)}_${suffix}.${fileExt}`;
+
+        resolve({
+          blob: finalBlob,
+          url: URL.createObjectURL(finalBlob),
+          durationMs,
+          mimeType: actualMime,
+          fileExt,
+          hasAudio: hasAudioTrack,
+          hasMicAudio,
+          hasSystemAudio,
+          mode: options.mode,
+          fileName,
+        });
+      };
+
+      recorder.onstop = () => {
+        void finalize();
+      };
+
+      try {
+        paintFrame();
+        if (recorder.state === 'recording') {
+          try {
+            recorder.requestData();
+          } catch {
+            // ignore browsers that disallow requestData before stop
+          }
+          recorder.stop();
+        } else {
+          void finalize();
+        }
+      } catch {
+        void finalize();
+      }
+    });
+
+    return stopPromise;
+  };
+
+  const getAudioLevel = (): number => {
+    if (!analyser || !analyserData) return 0;
+    analyser.getByteTimeDomainData(analyserData);
+    let sumSq = 0;
+    for (let i = 0; i < analyserData.length; i++) {
+      const v = (analyserData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / analyserData.length);
+    return Math.min(1, rms * 3.8);
+  };
+
+  return {
+    stop,
+    getElapsedMs: () => Math.max(0, performance.now() - startedAt),
+    getAudioLevel,
+    hasMicAudio,
+    hasSystemAudio,
+    micWarning,
+    mode: options.mode,
+  };
+}
+
+export interface ActiveRecording {
+  stop: () => Promise<Blob>;
+  hasMicAudio: boolean;
+}
+
+/**
+ * Simple canvas + microphone recorder (used by RehearsalCoachModal), backed by
+ * the continuous 30fps studio compositor and EBML WebM duration injector.
+ */
+export async function startCanvasVoiceRecording(
+  stageCanvasOrGetter: HTMLCanvasElement | (() => HTMLCanvasElement | null),
+  withMic: boolean
+): Promise<ActiveRecording> {
+  const getCanvas =
+    typeof stageCanvasOrGetter === 'function'
+      ? stageCanvasOrGetter
+      : () => stageCanvasOrGetter;
+
+  const handle = await startLiveStudioRecording({
+    projectName: 'Ensayo',
+    mode: 'stage',
+    includeMic: withMic,
+    getFrameState: () => ({
+      currentCanvas: getCanvas(),
+      previousCanvas: null,
+      transition: 'cut',
+      transitionStartMs: 0,
+      transitionDurationMs: 0,
+      direction: 'forward',
+      blackout: false,
+      cameraWaypoint: null,
+      stageTool: 'none',
+      pointer: null,
+      strokes: [],
+      facecamVideo: null,
+      facecamConfig: DEFAULT_FACECAM_CONFIG,
+    }),
+  });
+
+  return {
+    hasMicAudio: handle.hasMicAudio,
+    stop: async () => {
+      const completed = await handle.stop();
+      URL.revokeObjectURL(completed.url);
+      return completed.blob;
+    },
+  };
+}
+
+/**
+ * Generates an automated 1280×720 30fps HD Showcase WebM video cycling through
+ * every slide with smooth transitions and accurate WebM duration metadata.
+ */
+export async function exportAutomatedVideoShowcase(
+  project: ProjectData,
+  onProgress?: (label: string, pct: number) => void
+): Promise<string> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Tu navegador no admite grabación de video MediaRecorder.');
+  }
+
+  onProgress?.('Renderizando láminas en alta resolución...', 8);
+  const renderedSlides: HTMLCanvasElement[] = [];
+  for (let i = 0; i < project.slides.length; i++) {
+    const c = await renderFullSlideToCanvas(project.slides[i]);
+    renderedSlides.push(c);
+    onProgress?.(
+      `Preparando lámina ${i + 1} de ${project.slides.length}...`,
+      Math.round(10 + ((i + 1) / project.slides.length) * 35)
+    );
+  }
+
+  const width = 1280;
+  const height = 720;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const ctx = outCanvas.getContext('2d')!;
+
+  if (renderedSlides[0]) {
+    ctx.drawImage(renderedSlides[0], 0, 0, width, height);
+  }
+
+  const stream = outCanvas.captureStream(30);
+  const mimeType = pickSupportedMime(false) || 'video/webm';
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: 4_000_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const stopPromise = new Promise<Blob>((resolve) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+  });
+
+  const slideDurationMs = 2400;
+  const transitionMs = 600;
+  const frameStepMs = 33; // ~30fps
+  const startedAt = performance.now();
+
+  recorder.start(150);
+
+  const totalMs = renderedSlides.length * slideDurationMs;
+  let elapsed = 0;
+
+  for (let sIdx = 0; sIdx < renderedSlides.length; sIdx++) {
+    const curr = renderedSlides[sIdx];
+    const prev = sIdx > 0 ? renderedSlides[sIdx - 1] : null;
+    const activeTransition =
+      project.slides[sIdx]?.transitionOverride || project.defaultTransition || 'ken-burns';
+    const frames = Math.floor(slideDurationMs / frameStepMs);
+
+    for (let f = 0; f < frames; f++) {
+      const localMs = f * frameStepMs;
+      const t = localMs / slideDurationMs;
+      const zoom = activeTransition === 'ken-burns' ? 1 + t * 0.045 : 1;
+      const dw = width * zoom;
+      const dh = height * zoom;
+      const dx = (width - dw) / 2;
+      const dy = (height - dh) / 2;
+
+      ctx.save();
+      ctx.fillStyle = '#07090D';
+      ctx.fillRect(0, 0, width, height);
+
+      if (prev && activeTransition !== 'cut' && localMs < transitionMs) {
+        const rawP = Math.min(1, localMs / transitionMs);
+        drawTransitionFrame(ctx, prev, curr, width, height, activeTransition, rawP, 'forward');
+      } else {
+        ctx.drawImage(curr, dx, dy, dw, dh);
+      }
+      ctx.restore();
+
+      elapsed += frameStepMs;
+      if (f % 6 === 0) {
+        onProgress?.(
+          `Grabando video HD · Lámina ${sIdx + 1} de ${renderedSlides.length}...`,
+          Math.min(96, Math.round(45 + (elapsed / totalMs) * 51))
+        );
+      }
+
+      await new Promise((r) => setTimeout(r, frameStepMs));
+    }
+  }
+
+  recorder.stop();
+  const rawBlob = await stopPromise;
+  stream.getTracks().forEach((t) => t.stop());
+
+  const actualDurationMs = Math.max(totalMs, Math.round(performance.now() - startedAt));
+  const finalBlob = mimeType.includes('mp4')
+    ? rawBlob
+    : await injectWebmDuration(rawBlob, actualDurationMs);
+
+  const fileName = `${sanitizeFileBase(project.name)}_Showcase_HD.${mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+  downloadVideoBlob(finalBlob, fileName);
+  onProgress?.('Video HD descargado', 100);
+  return fileName;
+}

@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BEAUTY_PRESETS,
+  buildBaseColorFilter,
+  computeFacecamRect,
+  DEFAULT_FACECAM_CONFIG,
+  resolveCameraPerformanceProfile,
+  smoothLandmarksEMA,
+} from './cameraBeauty';
+import { patchWebmBufferDuration } from './webmDuration';
+
+test('computeFacecamRect places circle, card, and wide overlays inside 16:9 canvas bounds', () => {
+  const rCircle = computeFacecamRect(1280, 720, {
+    shape: 'circle',
+    position: 'bottom-right',
+    sizePct: 20,
+  });
+  assert.equal(rCircle.w, rCircle.h);
+  assert.equal(rCircle.radius, rCircle.w / 2);
+  assert.ok(rCircle.x + rCircle.w < 1280);
+  assert.ok(rCircle.y + rCircle.h < 720);
+
+  const rTopLeft = computeFacecamRect(1280, 720, {
+    shape: 'wide',
+    position: 'top-left',
+    sizePct: 22,
+  });
+  assert.ok(rTopLeft.w > rTopLeft.h);
+  assert.ok(rTopLeft.x > 0 && rTopLeft.y > 0);
+});
+
+test('editorial-pro and natural-hombre presets build valid filter strings and include virtualBg defaults', () => {
+  assert.equal(BEAUTY_PRESETS[0].id, 'editorial-pro');
+  assert.ok(BEAUTY_PRESETS.some((p) => p.id === 'natural-hombre'));
+  assert.ok(DEFAULT_FACECAM_CONFIG.beauty.underEyeLift > 0);
+  assert.equal(DEFAULT_FACECAM_CONFIG.virtualBg.mode, 'none');
+  const filter = buildBaseColorFilter(DEFAULT_FACECAM_CONFIG.beauty);
+  assert.match(filter, /^brightness\(\d+\.\d+\) contrast\(\d+\.\d+\) saturate\(\d+\.\d+\) sepia\(\d+\.\d+\)$/);
+});
+
+test('BEAUTY_PRESETS define valid matteControl, eyeBrighten, skinTextureKeep, and performanceMode defaults', () => {
+  assert.equal(DEFAULT_FACECAM_CONFIG.performanceMode, 'auto');
+  assert.equal(DEFAULT_FACECAM_CONFIG.cameraEnginePreference, 'native');
+  assert.ok(BEAUTY_PRESETS.some((p) => p.id === 'tiktok-b612'));
+  for (const preset of BEAUTY_PRESETS) {
+    const { matteControl, eyeBrighten, skinTextureKeep } = preset.settings;
+    assert.ok(matteControl >= 0 && matteControl <= 100);
+    assert.ok(eyeBrighten >= 0 && eyeBrighten <= 100);
+    assert.ok(skinTextureKeep >= 0 && skinTextureKeep <= 100);
+  }
+  const original = BEAUTY_PRESETS.find((p) => p.id === 'original');
+  assert.ok(original);
+  assert.equal(original.settings.smoothness, 0);
+  assert.equal(original.settings.blemishReduce, 0);
+  assert.equal(original.settings.underEyeLift, 0);
+  assert.equal(original.settings.studioGlow, 0);
+  assert.equal(original.settings.matteControl, 0);
+  assert.equal(original.settings.eyeBrighten, 0);
+  assert.equal(original.settings.skinTextureKeep, 100);
+
+  const naturalHombre = BEAUTY_PRESETS.find((p) => p.id === 'natural-hombre');
+  const pielUniforme = BEAUTY_PRESETS.find((p) => p.id === 'piel-uniforme');
+  assert.ok(naturalHombre && pielUniforme);
+  assert.ok(naturalHombre.settings.matteControl > pielUniforme.settings.matteControl);
+  assert.ok(naturalHombre.settings.skinTextureKeep > pielUniforme.settings.skinTextureKeep);
+});
+
+test('resolveCameraPerformanceProfile picks fluid or ultra profiles correctly', () => {
+  const fluid = resolveCameraPerformanceProfile('fluid');
+  assert.equal(fluid.effectiveMode, 'fluid');
+  assert.equal(fluid.maxWidth, 480);
+  assert.equal(fluid.shaderQuality, 0);
+
+  const ultra = resolveCameraPerformanceProfile('ultra');
+  assert.equal(ultra.effectiveMode, 'ultra');
+  assert.equal(ultra.maxWidth, 720);
+  assert.equal(ultra.shaderQuality, 1);
+
+  const autoConstrained = resolveCameraPerformanceProfile('auto', true);
+  assert.equal(autoConstrained.effectiveMode, 'fluid');
+  assert.equal(autoConstrained.maxWidth, 480);
+
+  const autoDesktop = resolveCameraPerformanceProfile('auto', false);
+  assert.equal(autoDesktop.effectiveMode, 'ultra');
+  assert.equal(autoDesktop.maxWidth, 720);
+});
+
+test('smoothLandmarksEMA clones initial input, damps small jitter, and tracks large movement quickly', () => {
+  const initial = [
+    { x: 0.5, y: 0.5 },
+    { x: 0.4, y: 0.6 },
+  ];
+  const cloned = smoothLandmarksEMA(null, initial);
+  assert.deepEqual(cloned, initial);
+  assert.notEqual(cloned, initial);
+  assert.notEqual(cloned[0], initial[0]);
+
+  const jittered = [
+    { x: 0.504, y: 0.502 },
+    { x: 0.402, y: 0.601 },
+  ];
+  const smoothedJitter = smoothLandmarksEMA(initial, jittered);
+  const jitterRatio = (smoothedJitter[0].x - initial[0].x) / (jittered[0].x - initial[0].x);
+  assert.ok(jitterRatio < 0.5, `expected jitter ratio < 0.5, got ${jitterRatio}`);
+
+  const moved = [
+    { x: 0.62, y: 0.5 },
+    { x: 0.52, y: 0.6 },
+  ];
+  const smoothedMove = smoothLandmarksEMA(initial, moved);
+  const moveRatio = (smoothedMove[0].x - initial[0].x) / (moved[0].x - initial[0].x);
+  assert.ok(moveRatio > 0.7, `expected move ratio > 0.7, got ${moveRatio}`);
+});
+
+test('patchWebmBufferDuration injects Duration float64 into WebM Info without existing Duration', () => {
+  // Minimal EBML header (0x1A45DFA3, size 0x81, 1 byte payload)
+  // + Segment (0x18538067, unknown size 0x01FFFFFFFFFFFFFF)
+  // + Info (0x1549A966, size 0x87 = 7 bytes: TimecodeScale 0x2AD7B1 size 0x83 val 0x0F4240 = 1,000,000)
+  // + Fake Cluster marker (0x1F43B675)
+  const raw = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x81, 0x00,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x15, 0x49, 0xa9, 0x66, 0x87,
+    0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40,
+    0x1f, 0x43, 0xb6, 0x75,
+  ]);
+
+  const patched = patchWebmBufferDuration(raw, 15250);
+  // Added 11 bytes (0x44, 0x89, 0x88 + 8-byte float64)
+  assert.equal(patched.length, raw.length + 11);
+  // Info size bumped from 7 (0x87) to 18 (0x92)
+  assert.equal(patched[22], 0x80 | 18);
+  // Duration element ID 0x4489 + size 0x88 at offset 30
+  assert.equal(patched[30], 0x44);
+  assert.equal(patched[31], 0x89);
+  assert.equal(patched[32], 0x88);
+  const view = new DataView(patched.buffer, patched.byteOffset);
+  assert.equal(view.getFloat64(33, false), 15250);
+  // Cluster marker preserved right after injected Duration
+  assert.equal(patched[41], 0x1f);
+  assert.equal(patched[42], 0x43);
+});
+
+test('patchWebmBufferDuration updates existing 8-byte Duration in place', () => {
+  const raw = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x81, 0x00,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x15, 0x49, 0xa9, 0x66, 0x8b,
+    0x44, 0x89, 0x88, 0, 0, 0, 0, 0, 0, 0, 0,
+  ]);
+
+  const patched = patchWebmBufferDuration(raw, 42000);
+  assert.equal(patched.length, raw.length);
+  const view = new DataView(patched.buffer, patched.byteOffset);
+  assert.equal(view.getFloat64(26, false), 42000);
+});

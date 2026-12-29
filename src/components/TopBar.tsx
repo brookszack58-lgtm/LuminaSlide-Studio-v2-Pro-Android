@@ -1,0 +1,565 @@
+import React, { useRef, useState } from 'react';
+import {
+  Brush,
+  Check,
+  ChevronDown,
+  Columns2,
+  Download,
+  Eraser,
+  FileText,
+  FolderOpen,
+  Grid3x3,
+  History,
+  ImagePlus,
+  Layers,
+  Loader2,
+  Magnet,
+  Maximize2,
+  Mic,
+  Minus,
+  MousePointer2,
+  PanelLeft,
+  PanelRight,
+  Pipette,
+  Play,
+  Plus,
+  Redo2,
+  ScanText,
+  Settings2,
+  Shapes,
+  Sparkles,
+  Square,
+  Stamp,
+  Type,
+  Undo2,
+  Upload,
+  Video,
+} from 'lucide-react';
+import type { StudioStore } from '../store/useStudioStore';
+import type { ActiveTool, ShapeKind, TextRole } from '../types/studio';
+
+interface TopBarProps {
+  store: StudioStore;
+  onOpenImportModal: () => void;
+  onOpenDocsImport: () => void;
+  onOpenExportModal: () => void;
+  onOpenAISettings: () => void;
+  onOpenLivePresentation: () => void;
+  onOpenOcrSurgery: () => void;
+  onOpenRehearsalCoach: () => void;
+  onOpenSnapshots: () => void;
+  onQuickImportFiles: (files: FileList) => void;
+  onImportOverlayImage: (file: File) => void;
+  mobilePanel?: 'none' | 'left' | 'right';
+  onToggleMobileLeft?: () => void;
+  onToggleMobileRight?: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  store,
+  onOpenImportModal,
+  onOpenDocsImport,
+  onOpenExportModal,
+  onOpenAISettings,
+  onOpenLivePresentation,
+  onOpenOcrSurgery,
+  onOpenRehearsalCoach,
+  onOpenSnapshots,
+  onQuickImportFiles,
+  onImportOverlayImage,
+  mobilePanel = 'none',
+  onToggleMobileLeft,
+  onToggleMobileRight,
+}) => {
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(store.project.name);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const overlayInputRef = useRef<HTMLInputElement>(null);
+  const hasSlides = store.project.slides.length > 0;
+
+  const zoomDisplay =
+    store.zoomMode === 'fit' ? 'Ajustar' : `${Math.round(store.zoomMode * 100)}%`;
+
+  const stepZoom = (delta: number) => {
+    const current = store.zoomMode === 'fit' ? 0.65 : store.zoomMode;
+    const next = Math.max(0.25, Math.min(2.5, Math.round((current + delta) * 20) / 20));
+    store.setZoomMode(next);
+  };
+
+  const tools: Array<{ id: ActiveTool; label: string; keyHint: string; icon: React.ReactNode }> = [
+    { id: 'select', label: 'Seleccionar', keyHint: 'V', icon: <MousePointer2 className="w-3.5 h-3.5" /> },
+    { id: 'smart-patch-rect', label: 'Parche Rect.', keyHint: 'R', icon: <Eraser className="w-3.5 h-3.5" /> },
+    { id: 'smart-patch-brush', label: 'Pincel Parche', keyHint: 'J', icon: <Brush className="w-3.5 h-3.5" /> },
+    { id: 'clone-stamp', label: 'Clonador', keyHint: 'S', icon: <Stamp className="w-3.5 h-3.5" /> },
+    { id: 'camera-waypoint', label: 'Cámara 2.5D', keyHint: 'C', icon: <Video className="w-3.5 h-3.5" /> },
+    { id: 'eyedropper', label: 'Cuentagotas', keyHint: 'I', icon: <Pipette className="w-3.5 h-3.5" /> },
+  ];
+
+  const handleAddText = (role: TextRole) => {
+    store.addTextLayer(role);
+    setAddMenuOpen(false);
+  };
+
+  const handleAddShape = (kind: ShapeKind) => {
+    store.addShapeLayer(kind);
+    setAddMenuOpen(false);
+  };
+
+  const commitTitle = () => {
+    setEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== store.project.name) {
+      store.updateProjectMeta({ name: trimmed });
+    } else {
+      setTitleDraft(store.project.name);
+    }
+  };
+
+  return (
+    <header className="h-[54px] shrink-0 bg-[#11141A] border-b border-white/[0.08] px-3 flex items-center justify-between gap-2 z-30">
+      <input
+        ref={importInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.pptx,.luminaslide,.png,.jpg,.jpeg,.webp,application/pdf,image/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onQuickImportFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={overlayInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onImportOverlayImage(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Left: Mobile Drawer Toggle + Brand & Project Title + Import */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {onToggleMobileLeft && (
+          <button
+            type="button"
+            onClick={onToggleMobileLeft}
+            aria-label="Panel de láminas y guion"
+            title="Láminas, Capas y Guion"
+            className={`lg:hidden studio-btn w-8 h-8 rounded-md border flex items-center justify-center shrink-0 ${
+              mobilePanel === 'left'
+                ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#E3BA68]'
+                : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1]'
+            }`}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-[#D4A853] flex items-center justify-center text-[#090B0E] shadow-sm">
+            <Layers className="w-4 h-4 stroke-[2.5]" />
+          </div>
+          <div className="hidden 2xl:flex flex-col leading-none">
+            <span className="text-[13px] font-semibold tracking-tight text-[#F1F5F9] whitespace-nowrap">
+              LuminaSlide <span className="text-[#D4A853]">Pro</span>
+            </span>
+          </div>
+        </div>
+
+        <div className="h-5 w-px bg-white/[0.08] hidden 2xl:block" />
+
+        <div className="hidden 2xl:flex items-center gap-1 min-w-0">
+          {editingTitle ? (
+            <input
+              autoFocus
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitTitle();
+                if (e.key === 'Escape') {
+                  setTitleDraft(store.project.name);
+                  setEditingTitle(false);
+                }
+              }}
+              className="bg-[#181C24] border border-[#D4A853]/60 rounded px-2 py-0.5 text-[12px] font-medium text-[#F1F5F9] outline-none w-36"
+            />
+          ) : (
+            <button
+              onClick={() => {
+                setTitleDraft(store.project.name);
+                setEditingTitle(true);
+              }}
+              title="Renombrar proyecto"
+              className="text-[12px] font-medium text-[#E2E8F0] hover:text-white truncate max-w-[125px] px-1.5 py-0.5 rounded hover:bg-white/[0.05] transition"
+            >
+              {store.project.name}
+            </button>
+          )}
+
+          <span
+            className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] shrink-0"
+            title="Guardado automático local"
+          >
+            {store.saveStatus === 'guardando' ? (
+              <>
+                <Loader2 className="w-2.5 h-2.5 text-[#D4A853] animate-spin" />
+                <span className="text-[#94A3B8]">Guardando</span>
+              </>
+            ) : (
+              <>
+                <Check className="w-2.5 h-2.5 text-[#10B981]" />
+                <span className="text-[#94A3B8]">Guardado</span>
+              </>
+            )}
+          </span>
+        </div>
+
+        <button
+          id="btn-import"
+          onClick={onOpenImportModal}
+          className="studio-btn inline-flex items-center gap-1 h-8 px-2.5 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#F1F5F9] shrink-0 whitespace-nowrap"
+          title="Importar PDF, imágenes, .pptx o .luminaslide"
+        >
+          <Upload className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+          <span className="hidden sm:inline">Importar</span>
+        </button>
+      </div>
+
+      {/* Center: Studio Tools + OCR + Compare + Add + Zoom */}
+      <div className="flex items-center gap-1 shrink-0">
+        <div className="hidden md:flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+          {tools.map((t) => {
+            const active = store.activeTool === t.id;
+            const disabled = !hasSlides && t.id !== 'select';
+            return (
+              <button
+                key={t.id}
+                id={`tool-${t.id}`}
+                disabled={disabled}
+                onClick={() => {
+                  store.setActiveTool(t.id);
+                  if (t.id !== 'select') store.setSelectedLayerId(null);
+                }}
+                title={`${t.label} (${t.keyHint})`}
+                className={`studio-btn inline-flex items-center justify-center h-7 w-7 rounded-md text-[11px] font-medium disabled:opacity-35 disabled:pointer-events-none ${
+                  active
+                    ? 'bg-[#D4A853] text-[#090B0E] shadow-sm'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-white/[0.05]'
+                }`}
+              >
+                {t.icon}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Cirugía OCR */}
+        <button
+          id="btn-ocr-surgery"
+          disabled={!hasSlides}
+          onClick={onOpenOcrSurgery}
+          title="Cirugía NotebookLM — Detectar y limpiar texto incrustado en 1 clic (OCR local)"
+          className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#E3BA68] shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+        >
+          <ScanText className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden lg:inline">OCR</span>
+          <span className="hidden 2xl:inline">Cirugía</span>
+        </button>
+
+        {/* Antes / Después Split Toggle */}
+        <button
+          id="btn-compare-split"
+          disabled={!hasSlides}
+          onClick={() => store.setCompareSplitMode((v) => !v)}
+          title="Comparar Antes / Después (Tecla \)"
+          className={`studio-btn hidden md:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[11px] font-medium shrink-0 whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none ${
+            store.compareSplitMode
+              ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#38BDF8]'
+              : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1]'
+          }`}
+        >
+          <Columns2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">Antes/Después</span>
+        </button>
+
+        {/* Add Elements Dropdown */}
+        <div className="relative">
+          <button
+            id="btn-add-layer"
+            onClick={() => setAddMenuOpen((v) => !v)}
+            className="studio-btn inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#F1F5F9] whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
+            <span className="hidden sm:inline">Añadir</span>
+            <ChevronDown className="w-3 h-3 text-[#94A3B8]" />
+          </button>
+
+          {addMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setAddMenuOpen(false)} />
+              <div className="absolute left-0 top-[calc(100%+6px)] w-64 bg-[#141820] border border-white/[0.12] rounded-xl shadow-2xl p-1.5 z-50">
+                <button
+                  id="btn-add-docs"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onOpenDocsImport();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[12px] font-medium text-[#E3BA68] bg-[#D4A853]/10 hover:bg-[#D4A853]/20 border border-[#D4A853]/25 mb-1.5"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                  <span>Importar documentación (.docx / .txt / .md / Pegar)</span>
+                </button>
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  Tipografía editorial
+                </div>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('title')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Type className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>Título editorial</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('subtitle')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Type className="w-3.5 h-3.5 text-[#94A3B8]" />
+                  <span>Subtítulo / Bajada</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('giant-anchor')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>Palabra Ancla Gigante</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('quote')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Type className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <span>Cita / Versículo (Glass)</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddText('paragraph-num')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>Número de Párrafo (1., 2., 3.)</span>
+                </button>
+                <div className="my-1.5 h-px bg-white/[0.07]" />
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  Gráficos y recursos
+                </div>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddShape('divider')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Minus className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>Línea divisoria fina</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddShape('highlighter')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Square className="w-3.5 h-3.5 text-[#E3BA68]" />
+                  <span>Resaltador translúcido</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddShape('rect')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Shapes className="w-3.5 h-3.5 text-[#94A3B8]" />
+                  <span>Tarjeta / Forma geométrica</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => handleAddShape('circle')}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <Shapes className="w-3.5 h-3.5 text-[#94A3B8]" />
+                  <span>Círculo decorativo</span>
+                </button>
+                <button
+                  disabled={!hasSlides}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    overlayInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[#E2E8F0] hover:bg-white/[0.07] disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  <span>Subir PNG / Logo / Icono</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Undo / Redo */}
+        <div className="hidden sm:flex items-center gap-0.5">
+          <button
+            onClick={store.undo}
+            disabled={!store.canUndo}
+            title="Deshacer (Ctrl+Z)"
+            className="studio-btn w-7 h-7 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={store.redo}
+            disabled={!store.canRedo}
+            title="Rehacer (Ctrl+Y)"
+            className="studio-btn w-7 h-7 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Zoom & Guides */}
+        <div className="hidden xl:flex items-center gap-0.5 bg-[#090B0E] px-1 py-0.5 rounded-lg border border-white/[0.08]">
+          <button
+            onClick={() => stepZoom(-0.1)}
+            title="Alejar"
+            className="w-6 h-6 rounded flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06]"
+          >
+            <Minus className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => store.setZoomMode('fit')}
+            title="Ajustar lienzo 16:9"
+            className="px-1.5 h-6 text-[10px] font-medium tabular-nums text-[#E2E8F0] hover:bg-white/[0.06] rounded min-w-[46px]"
+          >
+            {zoomDisplay}
+          </button>
+          <button
+            onClick={() => stepZoom(0.1)}
+            title="Acercar"
+            className="w-6 h-6 rounded flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-white/[0.06]"
+          >
+            <Plus className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() =>
+              store.updateProjectMeta({ showThirdsGrid: !store.project.showThirdsGrid })
+            }
+            title="Regla de tercios"
+            className={`w-6 h-6 rounded flex items-center justify-center ${
+              store.project.showThirdsGrid
+                ? 'bg-[#D4A853]/20 text-[#D4A853]'
+                : 'text-[#64748B] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Grid3x3 className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() =>
+              store.updateProjectMeta({ snapToGuides: !store.project.snapToGuides })
+            }
+            title="Guías magnéticas"
+            className={`w-6 h-6 rounded flex items-center justify-center ${
+              store.project.snapToGuides
+                ? 'bg-[#38BDF8]/20 text-[#38BDF8]'
+                : 'text-[#64748B] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Magnet className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => store.setZoomMode('fit')}
+            title="Centrar 16:9"
+            className="w-6 h-6 rounded flex items-center justify-center text-[#64748B] hover:text-[#E2E8F0]"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+
+      {/* Right: Snapshots, AI Settings, Rehearsal Coach, Present Live, Export, Mobile Inspector */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <button
+          id="btn-snapshots"
+          onClick={onOpenSnapshots}
+          title="Historial de versiones (Snapshots)"
+          className="studio-btn hidden md:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
+        >
+          <History className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          id="btn-ai-settings"
+          onClick={onOpenAISettings}
+          title="Configuración IA opcional"
+          className="studio-btn hidden md:flex w-8 h-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] items-center justify-center text-[#94A3B8] hover:text-[#F1F5F9]"
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          id="btn-rehearsal-coach"
+          disabled={!hasSlides}
+          onClick={onOpenRehearsalCoach}
+          title="Modo Ensayo con Coach de Voz (PPM y muletillas)"
+          className="studio-btn hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-[11px] font-medium text-[#E2E8F0] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+        >
+          <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
+          <span className="hidden lg:inline">Ensayar</span>
+        </button>
+
+        <button
+          id="btn-present-live"
+          disabled={!hasSlides}
+          onClick={onOpenLivePresentation}
+          title="Presentar en vivo"
+          aria-label="En Vivo"
+          className="studio-btn inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md bg-[#10B981] hover:bg-[#12CC8E] text-[#051812] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+        >
+          <Play className="w-3.5 h-3.5 fill-current" />
+          <span className="hidden sm:inline">En Vivo</span>
+        </button>
+
+        <button
+          id="btn-export"
+          disabled={!hasSlides}
+          onClick={onOpenExportModal}
+          title="Exportar presentación"
+          aria-label="Exportar"
+          className="studio-btn inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[11px] font-semibold whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
+        >
+          <Download className="w-3.5 h-3.5 stroke-[2.4]" />
+          <span className="hidden sm:inline">Exportar</span>
+        </button>
+
+        {onToggleMobileRight && (
+          <button
+            type="button"
+            onClick={onToggleMobileRight}
+            aria-label="Panel inspector"
+            title="Inspector de escena y capas"
+            className={`lg:hidden studio-btn w-8 h-8 rounded-md border flex items-center justify-center shrink-0 ${
+              mobilePanel === 'right'
+                ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#E3BA68]'
+                : 'bg-[#181C24] hover:bg-[#202632] border-white/[0.08] text-[#CBD5E1]'
+            }`}
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+    </header>
+  );
+};

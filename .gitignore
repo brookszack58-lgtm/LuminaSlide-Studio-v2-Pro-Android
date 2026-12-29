@@ -1,0 +1,33 @@
+# Dependencies & build output
+node_modules/
+dist/
+tsconfig.tsbuildinfo
+
+# Environment & logs
+.env*
+*.log
+
+# OS & home directory dotfiles (never commit)
+.DS_Store
+.android/
+.bash_logout
+.bashrc
+.cache/
+.config/
+.gemini/
+.gradle/
+.npm/
+.profile
+.gcloudignore
+.gitconfig
+.local/
+brookszack58-lgtm/
+
+# Android APK build outputs & local keys
+android/app/src/main/assets/www/
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.jks

@@ -1,0 +1,1881 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  Download,
+  Eraser,
+  ExternalLink,
+  EyeOff,
+  Flashlight,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  MousePointer,
+  Pause,
+  Pencil,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+  SplitSquareHorizontal,
+  Square,
+  Video,
+  X,
+} from 'lucide-react';
+import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  SCRIPT_CUES,
+  TRANSITION_OPTIONS,
+  estimateSlideSeconds,
+  formatDuration,
+  type CameraWaypoint,
+  type ProjectData,
+  type Slide,
+  type TransitionType,
+} from '../types/studio';
+import { getTransitionConfig } from '../utils/transitions';
+import { renderFullSlideToCanvas } from '../services/exporters';
+import {
+  downloadVideoBlob,
+  startLiveStudioRecording,
+  type CompletedRecording,
+  type LiveStudioRecordingHandle,
+  type RecordingSourceMode,
+} from '../services/videoRecorder';
+import {
+  DEFAULT_FACECAM_CONFIG,
+  computeFacecamRect,
+  createBeautyScratchBuffers,
+  detectConstrainedDevice,
+  drawBeautifiedCameraFrame,
+  drawProcessedFacecamToContext,
+  type FacecamConfig,
+} from '../utils/cameraBeauty';
+import { aiCameraEngine } from '../services/aiCameraEngine';
+import {
+  hideNativeCameraRect,
+  isNativeCameraAvailable,
+  setNativeKeepScreenOn,
+  startNativeCamera,
+  stopNativeCamera,
+  syncNativeBeautyConfig,
+  syncNativeCameraRect,
+} from '../utils/nativeBridge';
+import { CameraBeautyPopover } from './CameraBeautyPopover';
+
+const CHANNEL_NAME = 'luminaslide-live-sync';
+
+type StageTool = 'none' | 'laser' | 'spotlight' | 'draw';
+
+interface LiveStroke {
+  color: string;
+  points: Array<{ x: number; y: number }>;
+}
+
+interface LiveMessage {
+  type: 'sync';
+  index: number;
+  blackout: boolean;
+  transition: TransitionType;
+  direction?: 'forward' | 'backward';
+  slideDataUrl?: string;
+  cameraTransform?: string;
+  stageTool?: StageTool;
+  pointer?: { nx: number; ny: number } | null;
+  strokes?: LiveStroke[];
+}
+
+function computeCameraTransform(wp: CameraWaypoint | null): string {
+  if (!wp) return 'scale(1) translate3d(0%, 0%, 0)';
+  const scale = Math.max(1, Math.min(4.2, CANVAS_WIDTH / Math.max(160, wp.width)));
+  const cx = wp.x + wp.width / 2;
+  const cy = wp.y + wp.height / 2;
+  const tx = ((CANVAS_WIDTH / 2 - cx) / CANVAS_WIDTH) * 100;
+  const ty = ((CANVAS_HEIGHT / 2 - cy) / CANVAS_HEIGHT) * 100;
+  return `scale(${scale.toFixed(3)}) translate3d(${tx.toFixed(2)}%, ${ty.toFixed(2)}%, 0)`;
+}
+
+const StageOverlays: React.FC<{
+  stageTool: StageTool;
+  pointer: { nx: number; ny: number } | null;
+  strokes: LiveStroke[];
+}> = ({ stageTool, pointer, strokes }) => (
+  <>
+    {/* Live Freehand Annotation Strokes */}
+    {strokes.length > 0 && (
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="absolute inset-0 w-full h-full pointer-events-none z-20"
+      >
+        {strokes.map((st, idx) => (
+          <polyline
+            key={idx}
+            fill="none"
+            stroke={st.color}
+            strokeWidth="0.65"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            points={st.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+          />
+        ))}
+      </svg>
+    )}
+
+    {/* Spotlight Halo (Foco Linterna) */}
+    {stageTool === 'spotlight' && pointer && (
+      <div
+        className="absolute inset-0 pointer-events-none z-20 transition-none"
+        style={{
+          background: `radial-gradient(circle 125px at ${pointer.nx * 100}% ${
+            pointer.ny * 100
+          }%, rgba(0,0,0,0) 0%, rgba(0,0,0,0.22) 60%, rgba(0,0,0,0.84) 100%)`,
+        }}
+      />
+    )}
+
+    {/* Glowing Laser Pointer */}
+    {stageTool === 'laser' && pointer && (
+      <div
+        className="absolute pointer-events-none z-30 -translate-x-1/2 -translate-y-1/2"
+        style={{
+          left: `${pointer.nx * 100}%`,
+          top: `${pointer.ny * 100}%`,
+        }}
+      >
+        <div className="w-4 h-4 rounded-full bg-red-500 shadow-[0_0_16px_6px_rgba(239,68,68,0.8)] border border-white/80" />
+      </div>
+    )}
+  </>
+);
+
+const FacecamStageOverlay: React.FC<{
+  videoEl: HTMLVideoElement | null;
+  config: FacecamConfig;
+  nativeCameraActive: boolean;
+  popoverOpen: boolean;
+}> = ({ videoEl, config, nativeCameraActive, popoverOpen }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const configRef = useRef(config);
+  configRef.current = config;
+
+  const rect = useMemo(
+    () => computeFacecamRect(CANVAS_WIDTH, CANVAS_HEIGHT, config),
+    [config.shape, config.position, config.sizePct]
+  );
+
+  // Sync native Android CameraX GPU overlay rect when native camera is driving stage PiP
+  useEffect(() => {
+    if (!config.enabled || !nativeCameraActive) return;
+    if (popoverOpen) {
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+
+    const pushRect = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 4 && r.height > 4) {
+        const radius =
+          config.shape === 'circle'
+            ? r.width / 2
+            : Math.round(Math.min(r.width, r.height) * 0.12);
+        syncNativeCameraRect({
+          x: r.left,
+          y: r.top,
+          w: r.width,
+          h: r.height,
+          radius,
+          visible: true,
+          drawBorder: true,
+        });
+      }
+    };
+
+    pushRect();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pushRect) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', pushRect);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', pushRect);
+      hideNativeCameraRect();
+    };
+  }, [config.enabled, config.shape, config.position, config.sizePct, nativeCameraActive, popoverOpen]);
+
+  useEffect(() => {
+    if (!config.enabled || nativeCameraActive || !videoEl) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const buffers = createBeautyScratchBuffers();
+    let rafId = 0;
+
+    const render = () => {
+      const cfg = configRef.current;
+      const w = canvas.width;
+      const h = canvas.height;
+      const isTransparent = cfg.virtualBg.mode === 'transparent';
+      const rad = cfg.shape === 'circle' ? Math.min(w, h) / 2 : Math.round(Math.min(w, h) * 0.12);
+      ctx.clearRect(0, 0, w, h);
+
+      const processed = aiCameraEngine.processFrame(videoEl, cfg);
+      if (processed) {
+        drawProcessedFacecamToContext(
+          ctx,
+          processed,
+          { x: 4, y: 4, w: w - 8, h: h - 8, radius: rad },
+          {
+            transparentCutout: isTransparent,
+            drawFrameBorder: !isTransparent,
+          }
+        );
+      } else {
+        drawBeautifiedCameraFrame(
+          ctx,
+          videoEl,
+          { x: 4, y: 4, w: w - 8, h: h - 8, radius: rad },
+          cfg,
+          buffers,
+          { drawFrameBorder: true }
+        );
+      }
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    rafId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [config.enabled, config.shape, nativeCameraActive, videoEl]);
+
+  if (!config.enabled || (!nativeCameraActive && !videoEl)) return null;
+
+  const canvasW = Math.max(180, Math.min(420, Math.round(rect.w * 1.15)));
+  const canvasH = Math.max(180, Math.min(420, Math.round(rect.h * 1.15)));
+
+  return (
+    <div
+      ref={containerRef}
+      className="absolute pointer-events-none z-25"
+      style={{
+        left: `${(rect.x / CANVAS_WIDTH) * 100}%`,
+        top: `${(rect.y / CANVAS_HEIGHT) * 100}%`,
+        width: `${(rect.w / CANVAS_WIDTH) * 100}%`,
+        height: `${(rect.h / CANVAS_HEIGHT) * 100}%`,
+      }}
+    >
+      {!nativeCameraActive && (
+        <canvas
+          ref={canvasRef}
+          width={canvasW}
+          height={canvasH}
+          className="w-full h-full drop-shadow-[0_10px_24px_rgba(0,0,0,0.6)]"
+        />
+      )}
+    </div>
+  );
+};
+
+const LiveSlideFrame: React.FC<{
+  slide: Slide;
+  transition: TransitionType;
+  direction?: 'forward' | 'backward';
+  maxBuildStep?: number;
+  cameraTransform?: string;
+  className?: string;
+  onRendered?: (dataUrl: string, canvas: HTMLCanvasElement) => void;
+}> = ({
+  slide,
+  transition,
+  direction = 'forward',
+  maxBuildStep,
+  cameraTransform = 'scale(1) translate3d(0%, 0%, 0)',
+  className = '',
+  onRendered,
+}) => {
+  const [imgSrc, setImgSrc] = useState<string>('');
+  const [prevImgSrc, setPrevImgSrc] = useState<string>('');
+  const [frameTick, setFrameTick] = useState(0);
+  const [isSameSlideReveal, setIsSameSlideReveal] = useState(false);
+  const currentImgRef = useRef<string>('');
+  const lastSlideIdRef = useRef<string>('');
+  const clearPrevTimerRef = useRef<number | null>(null);
+
+  const isZoomed = !cameraTransform.startsWith('scale(1)');
+  const effectiveTransition: TransitionType = isSameSlideReveal ? 'crossfade' : transition;
+  const cfg = getTransitionConfig(effectiveTransition, {
+    isCameraZoomed: isZoomed,
+    direction,
+  });
+
+  useEffect(() => {
+    let alive = true;
+    renderFullSlideToCanvas(slide, undefined, 1, maxBuildStep)
+      .then((c) => {
+        if (!alive) return;
+        const url = c.toDataURL('image/jpeg', 0.92);
+        const previous = currentImgRef.current;
+        const sameSlide = Boolean(lastSlideIdRef.current && lastSlideIdRef.current === slide.id);
+        const nextTransition: TransitionType = sameSlide ? 'crossfade' : transition;
+        const nextCfg = getTransitionConfig(nextTransition, {
+          isCameraZoomed: !cameraTransform.startsWith('scale(1)'),
+          direction,
+        });
+
+        if (clearPrevTimerRef.current) {
+          window.clearTimeout(clearPrevTimerRef.current);
+          clearPrevTimerRef.current = null;
+        }
+
+        if (previous && previous !== url && nextCfg.keepPreviousUnderneath && nextCfg.durationMs > 0) {
+          setPrevImgSrc(previous);
+          clearPrevTimerRef.current = window.setTimeout(() => {
+            setPrevImgSrc('');
+            clearPrevTimerRef.current = null;
+          }, nextCfg.durationMs + 40);
+        } else {
+          setPrevImgSrc('');
+        }
+
+        lastSlideIdRef.current = slide.id;
+        currentImgRef.current = url;
+        setIsSameSlideReveal(sameSlide);
+        setImgSrc(url);
+        setFrameTick((t) => t + 1);
+        onRendered?.(url, c);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [slide, maxBuildStep]);
+
+  useEffect(() => {
+    return () => {
+      if (clearPrevTimerRef.current) {
+        window.clearTimeout(clearPrevTimerRef.current);
+      }
+    };
+  }, []);
+
+  return (
+    <div
+      className={`relative w-full h-full overflow-hidden bg-black flex items-center justify-center ${className}`}
+      style={cfg.needsPerspective ? { perspective: '1400px' } : undefined}
+    >
+      {imgSrc ? (
+        <div
+          className="relative w-full h-full transition-transform duration-[850ms] ease-[cubic-bezier(0.22,1,0.36,1)] origin-center"
+          style={{
+            transform: cameraTransform,
+            transformStyle: cfg.needsPerspective ? 'preserve-3d' : undefined,
+          }}
+        >
+          {prevImgSrc && (
+            <img
+              key={`prev-${frameTick}`}
+              src={prevImgSrc}
+              alt=""
+              aria-hidden="true"
+              className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${cfg.exitClass}`}
+              draggable={false}
+            />
+          )}
+          <img
+            key={`curr-${slide.id}-${effectiveTransition}-${maxBuildStep ?? 'all'}-${frameTick}`}
+            src={imgSrc}
+            alt={slide.title}
+            className={`relative w-full h-full object-contain ${cfg.enterClass}`}
+            draggable={false}
+          />
+        </div>
+      ) : (
+        <div className="w-full h-full" style={{ backgroundColor: slide.backgroundColor }} />
+      )}
+    </div>
+  );
+};
+
+const ScriptLineRenderer: React.FC<{ text: string; fontSize: number }> = ({
+  text,
+  fontSize,
+}) => {
+  const parts = useMemo(() => text.split(/(\[[^\]]+\])/g), [text]);
+  return (
+    <p className="leading-relaxed text-[#F1F5F9] select-text" style={{ fontSize: `${fontSize}px` }}>
+      {parts.map((part, i) => {
+        if (part.startsWith('[') && part.endsWith(']')) {
+          const match = SCRIPT_CUES.find((c) => c.tag.toLowerCase() === part.toLowerCase());
+          return (
+            <span
+              key={i}
+              style={{
+                color: match?.color || '#D4A853',
+                backgroundColor: match?.bg || 'rgba(212, 168, 83, 0.16)',
+                fontSize: `${Math.max(12, fontSize - 4)}px`,
+              }}
+              className="inline-block align-middle mx-1 px-2.5 py-0.5 rounded-full font-semibold border border-white/10"
+            >
+              {part}
+            </span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </p>
+  );
+};
+
+/**
+ * Standalone Audience Projector View opened at `?audience=1`
+ */
+export const AudienceProjectorView: React.FC = () => {
+  const [frame, setFrame] = useState<{
+    url: string;
+    prevUrl: string;
+    blackout: boolean;
+    transition: TransitionType;
+    direction: 'forward' | 'backward';
+    cameraTransform: string;
+    stageTool: StageTool;
+    pointer: { nx: number; ny: number } | null;
+    strokes: LiveStroke[];
+    tick: number;
+  }>({
+    url: '',
+    prevUrl: '',
+    blackout: false,
+    transition: 'crossfade',
+    direction: 'forward',
+    cameraTransform: 'scale(1) translate3d(0%, 0%, 0)',
+    stageTool: 'none',
+    pointer: null,
+    strokes: [],
+    tick: 0,
+  });
+
+  useEffect(() => {
+    let clearTimer: number | null = null;
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    ch.onmessage = (ev: MessageEvent<LiveMessage>) => {
+      if (ev.data?.type === 'sync') {
+        setFrame((prev) => {
+          const nextUrl = ev.data.slideDataUrl || prev.url;
+          const changed = Boolean(ev.data.slideDataUrl && ev.data.slideDataUrl !== prev.url);
+          const nextTransition = ev.data.transition;
+          const nextDirection = ev.data.direction || 'forward';
+          const cfg = getTransitionConfig(nextTransition, {
+            isCameraZoomed: !(ev.data.cameraTransform || prev.cameraTransform).startsWith('scale(1)'),
+            direction: nextDirection,
+          });
+          if (changed && prev.url && cfg.keepPreviousUnderneath && cfg.durationMs > 0) {
+            if (clearTimer) window.clearTimeout(clearTimer);
+            clearTimer = window.setTimeout(() => {
+              setFrame((curr) => ({ ...curr, prevUrl: '' }));
+            }, cfg.durationMs + 40);
+          }
+          return {
+            url: nextUrl,
+            prevUrl: changed && cfg.keepPreviousUnderneath && cfg.durationMs > 0 ? prev.url : prev.prevUrl,
+            blackout: ev.data.blackout,
+            transition: nextTransition,
+            direction: nextDirection,
+            cameraTransform: ev.data.cameraTransform || prev.cameraTransform,
+            stageTool: ev.data.stageTool ?? prev.stageTool,
+            pointer: ev.data.pointer !== undefined ? ev.data.pointer : prev.pointer,
+            strokes: ev.data.strokes ?? prev.strokes,
+            tick: changed ? prev.tick + 1 : prev.tick,
+          };
+        });
+      }
+    };
+    ch.postMessage({ type: 'audience-ready' });
+    return () => {
+      if (clearTimer) window.clearTimeout(clearTimer);
+      ch.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === 'f') {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const isZoomed = !frame.cameraTransform.startsWith('scale(1)');
+  const cfg = getTransitionConfig(frame.transition, {
+    isCameraZoomed: isZoomed,
+    direction: frame.direction,
+  });
+
+  return (
+    <div className="fixed inset-0 bg-black flex items-center justify-center overflow-hidden">
+      {frame.blackout ? (
+        <div className="w-full h-full bg-black" />
+      ) : frame.url ? (
+        <div
+          className="relative w-full h-full overflow-hidden"
+          style={cfg.needsPerspective ? { perspective: '1400px' } : undefined}
+        >
+          <div
+            className="relative w-full h-full transition-transform duration-[850ms] ease-[cubic-bezier(0.22,1,0.36,1)] origin-center"
+            style={{
+              transform: frame.cameraTransform,
+              transformStyle: cfg.needsPerspective ? 'preserve-3d' : undefined,
+            }}
+          >
+            {frame.prevUrl && (
+              <img
+                key={`aud-prev-${frame.tick}`}
+                src={frame.prevUrl}
+                alt=""
+                aria-hidden="true"
+                className={`absolute inset-0 w-full h-full object-contain pointer-events-none ${cfg.exitClass}`}
+              />
+            )}
+            <img
+              key={`aud-curr-${frame.tick}-${frame.transition}`}
+              src={frame.url}
+              alt="Proyección en vivo"
+              className={`relative w-full h-full object-contain ${cfg.enterClass}`}
+            />
+          </div>
+          <StageOverlays
+            stageTool={frame.stageTool}
+            pointer={frame.pointer}
+            strokes={frame.strokes}
+          />
+        </div>
+      ) : (
+        <div className="text-center text-[#94A3B8] space-y-2 p-6">
+          <Monitor className="w-10 h-10 mx-auto text-[#D4A853]" />
+          <p className="text-lg font-medium text-[#F1F5F9]">Pantalla del Público conectada</p>
+          <p className="text-sm">
+            Pulsa <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white">F</kbd> para pantalla completa.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface LivePresentationModalProps {
+  project: ProjectData;
+  initialSlideIndex: number;
+  onChangeDefaultTransition: (t: TransitionType) => void;
+  onClose: () => void;
+}
+
+export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
+  project,
+  initialSlideIndex,
+  onChangeDefaultTransition,
+  onClose,
+}) => {
+  const [index, setIndex] = useState(initialSlideIndex);
+  const [navDirection, setNavDirection] = useState<'forward' | 'backward'>('forward');
+  const [buildStep, setBuildStep] = useState(0);
+  const [activeCamIndex, setActiveCamIndex] = useState(-1); // -1 = full view
+  const [presenterMode, setPresenterMode] = useState(true);
+  const [blackout, setBlackout] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [transition, setTransition] = useState<TransitionType>(
+    project.defaultTransition || 'ken-burns'
+  );
+  const [scriptFontSize, setScriptFontSize] = useState(21);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(true);
+  const [currentDataUrl, setCurrentDataUrl] = useState<string>('');
+
+  // Stage Pro tools
+  const [stageTool, setStageTool] = useState<StageTool>('none');
+  const [pointer, setPointer] = useState<{ nx: number; ny: number } | null>(null);
+  const [strokes, setStrokes] = useState<LiveStroke[]>([]);
+  const drawingRef = useRef(false);
+
+  // Live video recording, screen capture, webcam & natural beauty filter
+  const [recording, setRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<RecordingSourceMode>('stage');
+  const [includeMic, setIncludeMic] = useState(true);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [micWarning, setMicWarning] = useState<string | null>(null);
+  const [completedRecording, setCompletedRecording] = useState<CompletedRecording | null>(null);
+  const [studioPopoverOpen, setStudioPopoverOpen] = useState(false);
+  const [liveNotice, setLiveNotice] = useState<{
+    msg: string;
+    tone: 'info' | 'warn' | 'error';
+  } | null>(null);
+
+  // Facecam + Men's Natural Beauty state
+  const [facecamConfig, setFacecamConfig] = useState<FacecamConfig>(DEFAULT_FACECAM_CONFIG);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraLoading, setCameraLoading] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [nativeCameraActive, setNativeCameraActive] = useState(false);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const shouldUseNativeCamera =
+    isNativeCameraAvailable() &&
+    facecamConfig.cameraEnginePreference === 'native' &&
+    facecamConfig.virtualBg.mode === 'none' &&
+    !recording;
+
+  // Live compositor frame refs (always up-to-date for 30fps recording)
+  const renderedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevRenderedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastRenderedSlideIdRef = useRef<string>('');
+  const transitionStartMsRef = useRef<number>(0);
+  const transitionDurationMsRef = useRef<number>(600);
+  const activeRecRef = useRef<LiveStudioRecordingHandle | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const liveFrameStateRef = useRef<{
+    transition: TransitionType;
+    direction: 'forward' | 'backward';
+    blackout: boolean;
+    cameraWaypoint: CameraWaypoint | null;
+    stageTool: StageTool;
+    pointer: { nx: number; ny: number } | null;
+    strokes: LiveStroke[];
+    facecamConfig: FacecamConfig;
+  }>({
+    transition: project.defaultTransition || 'ken-burns',
+    direction: 'forward',
+    blackout: false,
+    cameraWaypoint: null,
+    stageTool: 'none',
+    pointer: null,
+    strokes: [],
+    facecamConfig: DEFAULT_FACECAM_CONFIG,
+  });
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  const slide = project.slides[index];
+  const nextSlide = project.slides[index + 1] || null;
+  const activeTransition: TransitionType = slide?.transitionOverride || transition;
+  const targetSlideSec = slide ? estimateSlideSeconds(slide.script) : 0;
+
+  const maxBuildStep = useMemo(() => {
+    if (!slide) return 0;
+    return Math.max(0, ...slide.layers.map((l) => l.buildStep || 0));
+  }, [slide]);
+
+  const waypoints = slide?.cameraWaypoints || [];
+  const activeWaypoint =
+    activeCamIndex >= 0 && activeCamIndex < waypoints.length
+      ? waypoints[activeCamIndex]
+      : null;
+  const cameraTransform = useMemo(
+    () => computeCameraTransform(activeWaypoint),
+    [activeWaypoint]
+  );
+
+  // Reset per-slide progressive builds, camera & annotations on slide change
+  useEffect(() => {
+    setBuildStep(0);
+    setActiveCamIndex(-1);
+    setStrokes([]);
+  }, [index]);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
+
+  // Broadcast live state to Audience window
+  useEffect(() => {
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    channelRef.current = ch;
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === 'audience-ready' && currentDataUrl) {
+        ch.postMessage({
+          type: 'sync',
+          index,
+          blackout,
+          transition: activeTransition,
+          direction: navDirection,
+          slideDataUrl: currentDataUrl,
+          cameraTransform,
+          stageTool,
+          pointer,
+          strokes,
+        } satisfies LiveMessage);
+      }
+    };
+    return () => {
+      ch.close();
+      channelRef.current = null;
+    };
+  }, [currentDataUrl, index, blackout, activeTransition, navDirection, cameraTransform, stageTool, pointer, strokes]);
+
+  useEffect(() => {
+    channelRef.current?.postMessage({
+      type: 'sync',
+      index,
+      blackout,
+      transition: activeTransition,
+      direction: navDirection,
+      slideDataUrl: currentDataUrl || undefined,
+      cameraTransform,
+      stageTool,
+      pointer,
+      strokes,
+    } satisfies LiveMessage);
+  }, [index, blackout, activeTransition, navDirection, currentDataUrl, cameraTransform, stageTool, pointer, strokes]);
+
+  useEffect(() => {
+    const handler = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', handler);
+    return () => document.removeEventListener('fullscreenchange', handler);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      rootRef.current?.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  // Progressive build-aware navigation
+  const goNext = () => {
+    setNavDirection('forward');
+    if (buildStep < maxBuildStep) {
+      setBuildStep((b) => b + 1);
+      return;
+    }
+    if (index < project.slides.length - 1) {
+      setIndex((i) => i + 1);
+    }
+  };
+
+  const goPrev = () => {
+    setNavDirection('backward');
+    if (buildStep > 0) {
+      setBuildStep((b) => b - 1);
+      return;
+    }
+    if (index > 0) {
+      setIndex((i) => i - 1);
+    }
+  };
+
+  const cycleCamera = () => {
+    if (waypoints.length === 0) return;
+    setActiveCamIndex((prev) => (prev + 1 >= waypoints.length ? -1 : prev + 1));
+  };
+
+  const showNotice = useCallback((msg: string, tone: 'info' | 'warn' | 'error' = 'info') => {
+    setLiveNotice({ msg, tone });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setLiveNotice(null);
+      noticeTimerRef.current = null;
+    }, 4800);
+  }, []);
+
+  // Keep mutable frame ref synced for the 30fps recording compositor
+  useEffect(() => {
+    liveFrameStateRef.current = {
+      transition: activeTransition,
+      direction: navDirection,
+      blackout,
+      cameraWaypoint: activeWaypoint,
+      stageTool,
+      pointer,
+      strokes,
+      facecamConfig,
+    };
+  }, [
+    activeTransition,
+    navDirection,
+    blackout,
+    activeWaypoint,
+    stageTool,
+    pointer,
+    strokes,
+    facecamConfig,
+  ]);
+
+  const handleSlideRendered = useCallback(
+    (url: string, canvas: HTMLCanvasElement) => {
+      setCurrentDataUrl(url);
+      const prev = renderedCanvasRef.current;
+      const sameSlide = Boolean(
+        lastRenderedSlideIdRef.current && slide && lastRenderedSlideIdRef.current === slide.id
+      );
+      if (prev && prev !== canvas) {
+        prevRenderedCanvasRef.current = prev;
+        transitionStartMsRef.current = performance.now();
+        const cfg = getTransitionConfig(sameSlide ? 'crossfade' : activeTransition, {
+          isCameraZoomed: Boolean(activeWaypoint),
+          direction: navDirection,
+        });
+        transitionDurationMsRef.current = cfg.durationMs || 0;
+      }
+      if (slide) lastRenderedSlideIdRef.current = slide.id;
+      renderedCanvasRef.current = canvas;
+    },
+    [slide, activeTransition, activeWaypoint, navDirection]
+  );
+
+  // Stop webcam & native CameraX helper
+  const stopCamera = useCallback(() => {
+    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+    cameraStreamRef.current = null;
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+    hideNativeCameraRect();
+    stopNativeCamera();
+    setNativeCameraActive(false);
+    setNativeKeepScreenOn(false);
+    setCameraActive(false);
+    setFacecamConfig((prev) => ({ ...prev, enabled: false }));
+  }, []);
+
+  const openWebRtcCamera = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = 'Tu navegador no permite acceso a la cámara web.';
+      setCameraError(msg);
+      showNotice(msg, 'error');
+      return false;
+    }
+    const constrained =
+      facecamConfig.performanceMode === 'fluid' ||
+      (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        width: { ideal: constrained ? 960 : 1280 },
+        height: { ideal: constrained ? 540 : 720 },
+        frameRate: { ideal: 30, max: 30 },
+        facingMode: 'user',
+      },
+      audio: false,
+    });
+    cameraStreamRef.current = stream;
+    const vid = cameraVideoRef.current;
+    if (vid) {
+      vid.srcObject = stream;
+      await vid.play().catch(() => {});
+    }
+    return true;
+  }, [facecamConfig.performanceMode, showNotice]);
+
+  const toggleCamera = useCallback(async () => {
+    if (cameraActive) {
+      stopCamera();
+      return;
+    }
+    setCameraLoading(true);
+    setCameraError(null);
+    try {
+      const constrained =
+        facecamConfig.performanceMode === 'fluid' ||
+        (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
+
+      if (shouldUseNativeCamera) {
+        const res = await startNativeCamera(constrained);
+        if (!res.ok) {
+          const msg = res.error || 'No se pudo iniciar CameraX GPU.';
+          setCameraError(msg);
+          showNotice(msg, 'error');
+          return;
+        }
+        setNativeCameraActive(true);
+        setCameraActive(true);
+        setFacecamConfig((prev) => ({ ...prev, enabled: true }));
+        syncNativeBeautyConfig(facecamConfig, false);
+        setNativeKeepScreenOn(true);
+        showNotice('Cámara nativa CameraX GPU activada', 'info');
+        return;
+      }
+
+      const ok = await openWebRtcCamera();
+      if (!ok) return;
+      setNativeCameraActive(false);
+      setCameraActive(true);
+      setFacecamConfig((prev) => ({ ...prev, enabled: true }));
+      setNativeKeepScreenOn(true);
+      showNotice('Cámara activada con Belleza IA Pro · GPU', 'info');
+    } catch (err) {
+      const msg =
+        err instanceof DOMException && err.name === 'NotAllowedError'
+          ? 'Permiso de cámara denegado. Habilítalo en el navegador para mostrar tu rostro.'
+          : err instanceof DOMException && err.name === 'NotFoundError'
+            ? 'No se detectó ninguna cámara conectada en este dispositivo.'
+            : 'No se pudo encender la cámara web.';
+      setCameraError(msg);
+      showNotice(msg, 'error');
+    } finally {
+      setCameraLoading(false);
+    }
+  }, [
+    cameraActive,
+    facecamConfig,
+    openWebRtcCamera,
+    shouldUseNativeCamera,
+    showNotice,
+    stopCamera,
+  ]);
+
+  // Seamless handoff between native CameraX GPU and WebGL IA (for Virtual BG or Recording)
+  useEffect(() => {
+    if (!cameraActive || shouldUseNativeCamera === nativeCameraActive) return;
+    let cancelled = false;
+
+    const switchEngine = async () => {
+      setCameraLoading(true);
+      setCameraError(null);
+      try {
+        if (nativeCameraActive && !shouldUseNativeCamera) {
+          hideNativeCameraRect();
+          stopNativeCamera();
+          setNativeCameraActive(false);
+          await new Promise((r) => window.setTimeout(r, 140));
+          if (cancelled) return;
+          const ok = await openWebRtcCamera();
+          if (!ok && !cancelled) {
+            setCameraActive(false);
+          }
+        } else if (!nativeCameraActive && shouldUseNativeCamera) {
+          cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+          cameraStreamRef.current = null;
+          if (cameraVideoRef.current) {
+            cameraVideoRef.current.srcObject = null;
+          }
+          await new Promise((r) => window.setTimeout(r, 140));
+          if (cancelled) return;
+          const constrained =
+            facecamConfig.performanceMode === 'fluid' ||
+            (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
+          const res = await startNativeCamera(constrained);
+          if (cancelled) return;
+          if (res.ok) {
+            setNativeCameraActive(true);
+            syncNativeBeautyConfig(facecamConfig, false);
+          } else {
+            setCameraError(res.error || 'No se pudo reactivar CameraX GPU.');
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCameraError(
+            err instanceof Error ? err.message : 'Error al alternar motor de cámara.'
+          );
+        }
+      } finally {
+        if (!cancelled) setCameraLoading(false);
+      }
+    };
+
+    void switchEngine();
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraActive, shouldUseNativeCamera, nativeCameraActive, openWebRtcCamera, facecamConfig]);
+
+  // Keep native beauty config synced when studio popover is closed
+  useEffect(() => {
+    if (!nativeCameraActive || studioPopoverOpen) return;
+    syncNativeBeautyConfig(facecamConfig, false);
+  }, [nativeCameraActive, studioPopoverOpen, facecamConfig]);
+
+  const finishRecording = useCallback(async () => {
+    const handle = activeRecRef.current;
+    if (!handle) return;
+    activeRecRef.current = null;
+    setRecording(false);
+    setAudioLevel(0);
+    try {
+      const result = await handle.stop();
+      setCompletedRecording((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return result;
+      });
+    } catch {
+      showNotice('No se pudo finalizar el archivo de video.', 'error');
+    }
+  }, [showNotice]);
+
+  const toggleRecording = useCallback(async () => {
+    if (recording && activeRecRef.current) {
+      await finishRecording();
+      return;
+    }
+    if (recordingMode === 'stage' && !renderedCanvasRef.current) {
+      showNotice('Espera un instante a que cargue la diapositiva.', 'warn');
+      return;
+    }
+    setMicWarning(null);
+    try {
+      const handle = await startLiveStudioRecording({
+        projectName: project.name,
+        mode: recordingMode,
+        includeMic,
+        getFrameState: () => ({
+          currentCanvas: renderedCanvasRef.current,
+          previousCanvas: prevRenderedCanvasRef.current,
+          transition: liveFrameStateRef.current.transition,
+          transitionStartMs: transitionStartMsRef.current,
+          transitionDurationMs: transitionDurationMsRef.current,
+          direction: liveFrameStateRef.current.direction,
+          blackout: liveFrameStateRef.current.blackout,
+          cameraWaypoint: liveFrameStateRef.current.cameraWaypoint,
+          stageTool: liveFrameStateRef.current.stageTool,
+          pointer: liveFrameStateRef.current.pointer,
+          strokes: liveFrameStateRef.current.strokes,
+          facecamVideo: cameraVideoRef.current,
+          facecamConfig: liveFrameStateRef.current.facecamConfig,
+        }),
+        onExternalStop: () => {
+          void finishRecording();
+        },
+      });
+      activeRecRef.current = handle;
+      setRecordingSec(0);
+      setRecording(true);
+      if (handle.micWarning) {
+        setMicWarning(handle.micWarning);
+        showNotice(handle.micWarning, 'warn');
+      } else {
+        showNotice(
+          recordingMode === 'screen'
+            ? handle.hasMicAudio
+              ? 'Grabando pantalla + tu voz en vivo'
+              : 'Grabando pantalla en vivo'
+            : handle.hasMicAudio
+              ? 'Grabando escena 16:9 HD + tu voz en vivo'
+              : 'Grabando escena 16:9 HD en vivo',
+          'info'
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo iniciar la grabación de video.';
+      showNotice(msg, 'error');
+    }
+  }, [recording, recordingMode, includeMic, project.name, finishRecording, showNotice]);
+
+  // Live recording elapsed timer + real-time audio VU meter polling
+  useEffect(() => {
+    if (!recording) return;
+    const id = window.setInterval(() => {
+      const handle = activeRecRef.current;
+      if (!handle) return;
+      setRecordingSec(Math.floor(handle.getElapsedMs() / 1000));
+      setAudioLevel(handle.getAudioLevel());
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  // Cleanup recorder, webcam, timers & blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      if (activeRecRef.current) {
+        activeRecRef.current.stop().catch(() => {});
+      }
+      cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+      hideNativeCameraRect();
+      stopNativeCamera();
+      setNativeKeepScreenOn(false);
+    };
+  }, []);
+
+  const closeCompletedPreview = useCallback(() => {
+    setCompletedRecording((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (completedRecording) {
+        if (e.key === 'Escape') closeCompletedPreview();
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        goPrev();
+      } else if (k === 'b') {
+        e.preventDefault();
+        setBlackout((v) => !v);
+      } else if (k === 'f') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (k === 'p') {
+        e.preventDefault();
+        setPresenterMode((v) => !v);
+      } else if (k === 'l') {
+        e.preventDefault();
+        setStageTool((t) => (t === 'laser' ? 'none' : 'laser'));
+      } else if (k === 's') {
+        e.preventDefault();
+        setStageTool((t) => (t === 'spotlight' ? 'none' : 'spotlight'));
+      } else if (k === 'd') {
+        e.preventDefault();
+        setStageTool((t) => (t === 'draw' ? 'none' : 'draw'));
+      } else if (k === 'c') {
+        e.preventDefault();
+        cycleCamera();
+      } else if (e.key === 'Escape') {
+        if (studioPopoverOpen) {
+          setStudioPopoverOpen(false);
+        } else if (!document.fullscreenElement) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    index,
+    buildStep,
+    maxBuildStep,
+    waypoints.length,
+    project.slides.length,
+    completedRecording,
+    studioPopoverOpen,
+    closeCompletedPreview,
+  ]);
+
+  const openAudienceWindow = () => {
+    const url = `${window.location.origin}${window.location.pathname}?audience=1`;
+    window.open(url, 'LuminaSlideAudience', 'width=1280,height=720');
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    setPointer({ nx, ny });
+
+    if (stageTool === 'draw' && drawingRef.current) {
+      setStrokes((prev) => {
+        if (prev.length === 0) return prev;
+        const copy = [...prev];
+        const last = copy[copy.length - 1];
+        copy[copy.length - 1] = {
+          ...last,
+          points: [...last.points, { x: nx, y: ny }],
+        };
+        return copy;
+      });
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stageTool === 'spotlight' || stageTool === 'laser') {
+      const r = e.currentTarget.getBoundingClientRect();
+      setPointer({
+        nx: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+        ny: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+      });
+    }
+    if (stageTool !== 'draw') return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    drawingRef.current = true;
+    setStrokes((prev) => [...prev, { color: '#D4A853', points: [{ x: nx, y: ny }] }]);
+  };
+
+  const handleStagePointerUp = () => {
+    drawingRef.current = false;
+  };
+
+  if (!slide) return null;
+
+  return (
+    <div
+      ref={rootRef}
+      className="fixed inset-0 h-[100dvh] z-50 bg-[#07090D] flex flex-col select-none"
+    >
+      {/* Hidden webcam video feed used by Facecam PiP & 30fps Recording Compositor */}
+      <video
+        ref={cameraVideoRef}
+        muted
+        playsInline
+        className="hidden"
+        aria-hidden="true"
+      />
+
+      {/* Inline status notice banner */}
+      {liveNotice && (
+        <div className="fixed top-[60px] left-1/2 -translate-x-1/2 z-[70] max-w-[92vw]">
+          <div
+            className={`px-3.5 py-2 rounded-xl border text-[12px] font-medium shadow-2xl backdrop-blur-md flex items-center gap-2 ${
+              liveNotice.tone === 'error'
+                ? 'bg-red-950/90 border-red-500/40 text-red-200'
+                : liveNotice.tone === 'warn'
+                  ? 'bg-amber-950/90 border-amber-500/40 text-amber-200'
+                  : 'bg-[#11141A]/95 border-[#D4A853]/40 text-[#F1F5F9]'
+            }`}
+          >
+            {liveNotice.tone === 'error' || liveNotice.tone === 'warn' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
+            )}
+            <span>{liveNotice.msg}</span>
+            <button
+              onClick={() => setLiveNotice(null)}
+              className="ml-1 text-white/60 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Top Presenter Control Bar */}
+      <div className="h-[52px] shrink-0 px-2.5 sm:px-3 bg-[#11141A] border-b border-white/[0.08] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#10B981] bg-[#10B981]/10 border border-[#10B981]/30 px-2 py-1 rounded-full shrink-0">
+            <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+            <span className="hidden sm:inline">EN VIVO</span>
+          </span>
+          <span className="text-[12.5px] font-medium text-[#E2E8F0] tabular-nums shrink-0">
+            {index + 1} / {project.slides.length}
+          </span>
+          {maxBuildStep > 0 && (
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#D4A853]/15 text-[#E3BA68] border border-[#D4A853]/30 tabular-nums shrink-0">
+              Paso {buildStep}/{maxBuildStep}
+            </span>
+          )}
+          <span className="text-[12px] text-[#64748B] truncate max-w-[160px] hidden 2xl:inline">
+            {slide.title}
+          </span>
+        </div>
+
+        {/* Stage Pro Controls: Laser, Spotlight, Draw, Camera, Studio Filter, Record, Timer, Transition */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Interactive Stage Tools */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+            <button
+              onClick={() => setStageTool('none')}
+              title="Cursor normal"
+              className={`h-7 px-2 rounded-md text-[11px] ${
+                stageTool === 'none'
+                  ? 'bg-[#202632] text-white'
+                  : 'text-[#64748B] hover:text-white'
+              }`}
+            >
+              <MousePointer className="w-3.5 h-3.5" />
+            </button>
+            <button
+              id="btn-live-laser"
+              onClick={() => setStageTool((t) => (t === 'laser' ? 'none' : 'laser'))}
+              title="Puntero Láser (L)"
+              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${
+                stageTool === 'laser'
+                  ? 'bg-red-500 text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Circle className="w-3 h-3 fill-current" />
+              <span className="hidden 2xl:inline">Láser</span>
+            </button>
+            <button
+              id="btn-live-spotlight"
+              onClick={() => setStageTool((t) => (t === 'spotlight' ? 'none' : 'spotlight'))}
+              title="Foco Linterna (S)"
+              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${
+                stageTool === 'spotlight'
+                  ? 'bg-[#D4A853] text-[#090B0E]'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Flashlight className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Foco</span>
+            </button>
+            <button
+              id="btn-live-draw"
+              onClick={() => setStageTool((t) => (t === 'draw' ? 'none' : 'draw'))}
+              title="Marcador en vivo (D)"
+              className={`h-7 px-2 rounded-md text-[11px] inline-flex items-center gap-1 ${
+                stageTool === 'draw'
+                  ? 'bg-[#38BDF8] text-[#090B0E]'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            {strokes.length > 0 && (
+              <button
+                onClick={() => setStrokes([])}
+                title="Borrar trazos"
+                className="h-7 px-1.5 rounded-md text-[#94A3B8] hover:text-white"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Camera & Beauty Studio Group */}
+          <div className="flex items-center bg-[#090B0E] p-0.5 rounded-lg border border-white/[0.08]">
+            <button
+              id="btn-live-camera"
+              onClick={toggleCamera}
+              disabled={cameraLoading}
+              title={
+                cameraActive
+                  ? 'Apagar cámara del presentador'
+                  : 'Encender cámara con filtro Belleza Natural'
+              }
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                cameraActive
+                  ? 'bg-[#D4A853] text-[#090B0E]'
+                  : 'text-[#CBD5E1] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              {cameraActive ? (
+                <Camera className="w-3.5 h-3.5" />
+              ) : (
+                <CameraOff className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden lg:inline">Cámara</span>
+            </button>
+            <button
+              id="btn-live-studio-panel"
+              onClick={() => setStudioPopoverOpen((v) => !v)}
+              title="Opciones de Grabación (Escena/Pantalla), Micrófono y Filtro Belleza"
+              className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition ${
+                studioPopoverOpen
+                  ? 'bg-[#202632] text-[#D4A853]'
+                  : 'text-[#94A3B8] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">
+                {recordingMode === 'screen' ? 'Pantalla' : 'Estudio'}
+              </span>
+            </button>
+          </div>
+
+          {/* Primary Record Button with Live REC Timer & Audio Level */}
+          <button
+            id="btn-live-record"
+            onClick={toggleRecording}
+            title={
+              recording
+                ? 'Detener grabación y previsualizar video'
+                : recordingMode === 'screen'
+                  ? 'Grabar pantalla/pestaña con voz'
+                  : 'Grabar escena 16:9 HD con voz'
+            }
+            className={`h-8 px-2.5 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1.5 transition ${
+              recording
+                ? 'bg-red-500/25 border-red-400 text-red-100 shadow-[0_0_14px_rgba(239,68,68,0.3)]'
+                : 'bg-[#181C24] border-white/[0.1] text-[#E2E8F0] hover:border-red-400/50 hover:text-white'
+            }`}
+          >
+            {recording ? (
+              <>
+                <Square className="w-3 h-3 fill-red-400 text-red-400 shrink-0" />
+                <span className="font-mono tabular-nums text-[11px] text-red-200">
+                  REC {formatDuration(recordingSec)}
+                </span>
+                {includeMic && !micWarning && (
+                  <span
+                    className="inline-flex items-end gap-[2px] h-3 ml-0.5"
+                    title="Micrófono capturando audio"
+                  >
+                    {[0.25, 0.55, 0.85].map((thresh, idx) => (
+                      <span
+                        key={idx}
+                        className={`w-[2.5px] rounded-full transition-all duration-75 ${
+                          audioLevel >= thresh * 0.45 ? 'bg-[#10B981]' : 'bg-white/20'
+                        }`}
+                        style={{
+                          height: `${Math.max(
+                            3,
+                            Math.min(12, Math.round(3 + audioLevel * (idx + 1) * 4))
+                          )}px`,
+                        }}
+                      />
+                    ))}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <Circle className="w-3 h-3 text-red-400 fill-red-400 shrink-0" />
+                <span>{recordingMode === 'screen' ? 'Grabar Pantalla' : 'Grabar'}</span>
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1 bg-[#090B0E] border border-white/[0.08] rounded-lg px-2 py-1">
+            <span className="text-[12px] font-mono font-semibold tabular-nums text-[#D4A853]">
+              {formatDuration(elapsedSec)}
+            </span>
+            <button
+              onClick={() => setTimerRunning((v) => !v)}
+              className="p-0.5 text-[#94A3B8] hover:text-white"
+            >
+              {timerRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            </button>
+            <button
+              onClick={() => setElapsedSec(0)}
+              className="p-0.5 text-[#94A3B8] hover:text-white"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          </div>
+
+          <select
+            id="select-live-transition"
+            aria-label="Transición en vivo"
+            value={transition}
+            onChange={(e) => {
+              const t = e.target.value as TransitionType;
+              setTransition(t);
+              onChangeDefaultTransition(t);
+            }}
+            className="studio-select h-8 rounded-md px-2 text-[11px] outline-none hidden sm:block max-w-[165px]"
+          >
+            {TRANSITION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Transición: {opt.shortLabel}
+              </option>
+            ))}
+          </select>
+
+          <button
+            onClick={() => setBlackout((v) => !v)}
+            title="Oscurecer pantalla (B)"
+            className={`h-8 px-2 rounded-md text-[11px] font-medium border inline-flex items-center gap-1 transition ${
+              blackout
+                ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08]'
+            }`}
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span className="hidden 2xl:inline">Negro (B)</span>
+          </button>
+
+          <button
+            onClick={() => setPresenterMode((v) => !v)}
+            title="Alternar Vista Presentador (P)"
+            className={`h-8 w-8 rounded-md border flex items-center justify-center ${
+              presenterMode
+                ? 'bg-[#181C24] text-[#D4A853] border-[#D4A853]/40'
+                : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08]'
+            }`}
+          >
+            <SplitSquareHorizontal className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={openAudienceWindow}
+            title="Ventana Público sincronizada"
+            className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#38BDF8]"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={toggleFullscreen}
+            title="Pantalla completa (F)"
+            className="h-8 w-8 rounded-md bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1]"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            onClick={onClose}
+            className="h-8 px-2.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-[11px] font-medium text-red-300 inline-flex items-center gap-1"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Salir</span>
+          </button>
+        </div>
+      </div>
+
+      {!presenterMode ? (
+        <div
+          className={`flex-1 relative bg-black flex items-center justify-center overflow-hidden ${
+            stageTool !== 'none' ? 'touch-none' : ''
+          } ${
+            stageTool === 'laser' ? 'cursor-none' : stageTool === 'draw' ? 'cursor-crosshair' : ''
+          }`}
+          onPointerMove={handleStagePointerMove}
+          onPointerDown={handleStagePointerDown}
+          onPointerUp={handleStagePointerUp}
+          onPointerLeave={() => {
+            setPointer(null);
+            drawingRef.current = false;
+          }}
+        >
+          {blackout ? (
+            <div className="text-center text-[#475569] space-y-1">
+              <EyeOff className="w-8 h-8 mx-auto opacity-50" />
+              <p className="text-xs">Pantalla en negro · Pulsa B para reanudar</p>
+            </div>
+          ) : (
+            <>
+              <LiveSlideFrame
+                slide={slide}
+                transition={activeTransition}
+                direction={navDirection}
+                maxBuildStep={buildStep}
+                cameraTransform={cameraTransform}
+                onRendered={handleSlideRendered}
+              />
+              <StageOverlays stageTool={stageTool} pointer={pointer} strokes={strokes} />
+              <FacecamStageOverlay
+                videoEl={cameraVideoRef.current}
+                config={facecamConfig}
+                nativeCameraActive={nativeCameraActive}
+                popoverOpen={studioPopoverOpen}
+              />
+            </>
+          )}
+          <button
+            onClick={goPrev}
+            disabled={index === 0 && buildStep === 0}
+            className="absolute left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 flex items-center justify-center text-white disabled:opacity-20 z-30"
+          >
+            <ChevronLeft className="w-6 h-6" />
+          </button>
+          <button
+            onClick={goNext}
+            disabled={index === project.slides.length - 1 && buildStep >= maxBuildStep}
+            className="absolute right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 flex items-center justify-center text-white disabled:opacity-20 z-30"
+          >
+            <ChevronRight className="w-6 h-6" />
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 p-4 min-h-0 overflow-hidden bg-[#090B0E]">
+          {/* Left: Current Slide with interactive overlays + 2.5D Camera Bar + Next Slide */}
+          <div className="flex flex-col gap-2.5 min-h-0">
+            <div
+              className={`flex-1 min-h-0 relative rounded-xl overflow-hidden border border-white/[0.1] bg-black shadow-2xl ${
+                stageTool !== 'none' ? 'touch-none' : ''
+              } ${
+                stageTool === 'laser'
+                  ? 'cursor-none'
+                  : stageTool === 'draw'
+                    ? 'cursor-crosshair'
+                    : ''
+              }`}
+              onPointerMove={handleStagePointerMove}
+              onPointerDown={handleStagePointerDown}
+              onPointerUp={handleStagePointerUp}
+              onPointerLeave={() => {
+                setPointer(null);
+                drawingRef.current = false;
+              }}
+            >
+              {blackout ? (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black text-[#D4A853]">
+                  <EyeOff className="w-10 h-10" />
+                  <span className="text-sm font-semibold">PANTALLA DEL PÚBLICO EN NEGRO</span>
+                  <span className="text-xs text-[#64748B]">Pulsa B para reanudar</span>
+                </div>
+              ) : (
+                <>
+                  <LiveSlideFrame
+                    slide={slide}
+                    transition={activeTransition}
+                    direction={navDirection}
+                    maxBuildStep={buildStep}
+                    cameraTransform={cameraTransform}
+                    onRendered={handleSlideRendered}
+                  />
+                  <StageOverlays stageTool={stageTool} pointer={pointer} strokes={strokes} />
+                  <FacecamStageOverlay
+                videoEl={cameraVideoRef.current}
+                config={facecamConfig}
+                nativeCameraActive={nativeCameraActive}
+                popoverOpen={studioPopoverOpen}
+              />
+                </>
+              )}
+            </div>
+
+            {/* 2.5D Virtual Camera Quick Bar */}
+            {waypoints.length > 0 && (
+              <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#11141A] border border-white/[0.08] overflow-x-auto">
+                <Video className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] mr-1 shrink-0">
+                  Cámara 2.5D (C):
+                </span>
+                <button
+                  onClick={() => setActiveCamIndex(-1)}
+                  className={`h-6 px-2.5 rounded text-[11px] font-medium shrink-0 border transition ${
+                    activeCamIndex === -1
+                      ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                      : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08] hover:text-white'
+                  }`}
+                >
+                  Vista General
+                </button>
+                {waypoints.map((wp, wi) => (
+                  <button
+                    key={wp.id}
+                    onClick={() => setActiveCamIndex(wi)}
+                    className={`h-6 px-2.5 rounded text-[11px] font-medium shrink-0 border transition ${
+                      activeCamIndex === wi
+                        ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                        : 'bg-[#181C24] text-[#CBD5E1] border-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    {wp.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="h-[108px] shrink-0 flex items-center gap-3">
+              <div className="w-[172px] h-full shrink-0 rounded-lg overflow-hidden border border-white/[0.1] bg-[#11141A] flex flex-col">
+                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] border-b border-white/[0.06]">
+                  Siguiente
+                </div>
+                <div className="flex-1 min-h-0 bg-black flex items-center justify-center">
+                  {nextSlide ? (
+                    <LiveSlideFrame slide={nextSlide} transition="cut" />
+                  ) : (
+                    <span className="text-[11px] text-[#475569]">Fin de la charla</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 h-full rounded-lg bg-[#11141A] border border-white/[0.08] p-3 flex items-center justify-between gap-3">
+                <button
+                  onClick={goPrev}
+                  disabled={index === 0 && buildStep === 0}
+                  className="studio-btn h-11 px-4 rounded-lg bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-sm font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-30"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Anterior
+                </button>
+
+                <div className="text-center hidden sm:block">
+                  <div className="text-[10px] text-[#64748B]">
+                    Atajos: <kbd className="px-1 bg-white/10 rounded text-[#CBD5E1]">←/→</kbd>{' '}
+                    <kbd className="px-1 bg-white/10 rounded text-[#CBD5E1]">L</kbd> láser{' '}
+                    <kbd className="px-1 bg-white/10 rounded text-[#CBD5E1]">S</kbd> foco{' '}
+                    <kbd className="px-1 bg-white/10 rounded text-[#CBD5E1]">C</kbd> cámara{' '}
+                    <kbd className="px-1 bg-white/10 rounded text-[#CBD5E1]">B</kbd> negro
+                  </div>
+                  <div className="text-[11px] text-[#94A3B8] mt-1 tabular-nums">
+                    Tiempo sugerido:{' '}
+                    <span className="text-[#10B981] font-medium">
+                      {formatDuration(targetSlideSec)}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  id="btn-live-next"
+                  onClick={goNext}
+                  disabled={index === project.slides.length - 1 && buildStep >= maxBuildStep}
+                  className="studio-btn h-11 px-4 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-sm font-semibold text-[#090B0E] inline-flex items-center gap-1.5 disabled:opacity-30"
+                >
+                  {buildStep < maxBuildStep ? `Revelar ${buildStep + 1}/${maxBuildStep}` : 'Siguiente'}
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Large Numbered Oral Script Teleprompter */}
+          <div className="rounded-xl bg-[#11141A] border border-white/[0.08] flex flex-col min-h-0 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between bg-[#0E1117]/80">
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#D4A853]">
+                  Guion del Presentador
+                </div>
+                <div className="text-[13px] font-semibold text-[#F1F5F9]">{slide.title}</div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setScriptFontSize((s) => Math.max(15, s - 2))}
+                  className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                >
+                  A-
+                </button>
+                <button
+                  onClick={() => setScriptFontSize((s) => Math.min(34, s + 2))}
+                  className="w-7 h-7 rounded bg-[#181C24] border border-white/[0.08] text-xs font-bold text-[#CBD5E1] hover:text-white"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {slide.script.length === 0 || slide.script.every((p) => !p.text.trim()) ? (
+                <p className="text-[#64748B] italic text-sm">
+                  Esta lámina aún no tiene guion asignado.
+                </p>
+              ) : (
+                slide.script.map((para, pIdx) => (
+                  <div
+                    key={para.id}
+                    className="rounded-xl bg-[#181C24] border border-white/[0.06] p-4 space-y-2"
+                  >
+                    <div className="inline-flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-full bg-[#D4A853] text-[#090B0E] font-bold text-xs flex items-center justify-center">
+                        {pIdx + 1}
+                      </span>
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
+                        Párrafo {pIdx + 1}
+                      </span>
+                    </div>
+                    <ScriptLineRenderer text={para.text} fontSize={scriptFontSize} />
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Camera, Recording Mode & Natural Beauty Studio Panel */}
+      <CameraBeautyPopover
+        open={studioPopoverOpen}
+        onClose={() => setStudioPopoverOpen(false)}
+        recording={recording}
+        recordingMode={recordingMode}
+        onChangeRecordingMode={setRecordingMode}
+        includeMic={includeMic}
+        onToggleMic={() => setIncludeMic((v) => !v)}
+        audioLevel={audioLevel}
+        micWarning={micWarning}
+        facecamConfig={facecamConfig}
+        onChangeFacecamConfig={setFacecamConfig}
+        cameraActive={cameraActive}
+        nativeCameraActive={nativeCameraActive}
+        cameraLoading={cameraLoading}
+        cameraError={cameraError}
+        cameraVideoEl={cameraVideoRef.current}
+        onToggleCamera={toggleCamera}
+        onStartStopRecording={toggleRecording}
+      />
+
+      {/* Post-Recording Verification & Download Modal */}
+      {completedRecording && (
+        <div
+          id="modal-recording-preview"
+          className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-3xl rounded-2xl bg-[#11141A] border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#0E1117] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981]">
+                  <CheckCircle2 className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-[14px] font-semibold text-white">
+                    Grabación lista para revisar y descargar
+                  </h3>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Reproduce el video aquí mismo para verificar imagen, duración y audio
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={closeCompletedPreview}
+                className="w-8 h-8 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="rounded-xl overflow-hidden bg-black border border-white/[0.1]">
+                <video
+                  id="recorded-video-player"
+                  src={completedRecording.url}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-[52dvh] bg-black"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#E2E8F0] font-mono tabular-nums">
+                  Duración: {formatDuration(Math.max(1, Math.round(completedRecording.durationMs / 1000)))}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#CBD5E1] font-mono">
+                  {(completedRecording.blob.size / (1024 * 1024)).toFixed(2)} MB (.
+                  {completedRecording.fileExt})
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-[#181C24] border border-white/[0.08] text-[#CBD5E1] inline-flex items-center gap-1">
+                  <Monitor className="w-3.5 h-3.5 text-[#D4A853]" />
+                  {completedRecording.mode === 'screen' ? 'Pantalla / Pestaña' : 'Escena 16:9 HD'}
+                </span>
+                {completedRecording.hasAudio ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 text-[#34D399] inline-flex items-center gap-1">
+                    <Mic className="w-3.5 h-3.5" />
+                    {completedRecording.hasMicAudio ? 'Voz grabada' : 'Audio de pestaña'}
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 inline-flex items-center gap-1">
+                    <MicOff className="w-3.5 h-3.5" />
+                    Solo video (sin micrófono)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0E1117] flex flex-wrap items-center justify-between gap-2">
+              <button
+                onClick={closeCompletedPreview}
+                className="h-9 px-4 rounded-lg bg-[#181C24] hover:bg-[#222834] border border-white/[0.08] text-[12px] font-medium text-[#CBD5E1] hover:text-white"
+              >
+                Cerrar y volver
+              </button>
+              <button
+                id="btn-download-recording"
+                onClick={() =>
+                  downloadVideoBlob(completedRecording.blob, completedRecording.fileName)
+                }
+                className="h-9 px-5 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[12px] font-semibold inline-flex items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                Descargar video (.{completedRecording.fileExt})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

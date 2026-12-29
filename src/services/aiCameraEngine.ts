@@ -1,0 +1,597 @@
+import {
+  FaceLandmarker,
+  FilesetResolver,
+  ImageSegmenter,
+} from '@mediapipe/tasks-vision';
+import {
+  resolveCameraPerformanceProfile,
+  smoothLandmarksEMA,
+  type FacecamConfig,
+  type NormalizedLandmark2D,
+} from '../utils/cameraBeauty';
+import { getStudioBackgroundById } from '../data/studioBackgrounds';
+import { WebGLBeautyRenderer } from '../utils/webglBeauty';
+
+export type AIEngineStatus = 'idle' | 'loading' | 'ready' | 'fallback';
+
+export interface AICameraStatusSnapshot {
+  webglReady: boolean;
+  faceMeshStatus: AIEngineStatus;
+  segmenterStatus: AIEngineStatus;
+  effectiveMode: 'fluid' | 'ultra';
+  avgFrameMs: number;
+}
+
+const MEDIAPIPE_WASM_URL =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
+const FACE_LANDMARKER_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const SELFIE_SEGMENTER_MODELS = [
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite',
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+];
+
+// Canonical MediaPipe 468-landmark polygon indices
+const FACE_OVAL = [
+  10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152,
+  148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+];
+const LEFT_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
+const RIGHT_EYE = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466];
+const LEFT_BROW = [46, 53, 52, 65, 55, 70, 63, 105, 66, 107];
+const RIGHT_BROW = [276, 283, 282, 295, 285, 300, 293, 334, 296, 336];
+const LIPS_OUTER = [
+  61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185,
+];
+const LEFT_UNDER_EYE = [33, 130, 110, 24, 23, 22, 26, 112, 243, 133, 155, 154, 153, 145, 144, 163];
+const RIGHT_UNDER_EYE = [
+  263, 359, 339, 254, 253, 252, 256, 341, 463, 362, 382, 381, 380, 374, 373, 390,
+];
+const NOSE_BRIDGE = [168, 6, 197, 195, 5, 4];
+const LEFT_CHEEK_GLOW = [116, 117, 118, 119, 100, 126, 209, 50, 123];
+const RIGHT_CHEEK_GLOW = [345, 346, 347, 348, 329, 355, 429, 280, 352];
+const FOREHEAD_GLOW = [10, 109, 67, 108, 151, 337, 297, 338];
+const MOUTH_INNER = [
+  78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95,
+];
+
+function tracePoly(
+  ctx: CanvasRenderingContext2D,
+  pts: NormalizedLandmark2D[],
+  indices: number[],
+  w: number,
+  h: number
+) {
+  if (indices.length === 0) return;
+  ctx.beginPath();
+  for (let i = 0; i < indices.length; i++) {
+    const pt = pts[indices[i]];
+    if (!pt) continue;
+    const x = pt.x * w;
+    const y = pt.y * h;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function fillFeatheredPoly(
+  ctx: CanvasRenderingContext2D,
+  pts: NormalizedLandmark2D[],
+  indices: number[],
+  w: number,
+  h: number,
+  fillColor: string,
+  featherColor: string,
+  featherWidth: number
+) {
+  tracePoly(ctx, pts, indices, w, h);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = featherWidth;
+  ctx.strokeStyle = featherColor;
+  ctx.stroke();
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+}
+
+/**
+ * Shared real-time AI + GPU WebGL Camera Engine.
+ * Runs MediaPipe FaceLandmarker (468 points), SelfieSegmenter (body cutout),
+ * and our GLSL Frequency-Separation Skin-Retouching + Virtual Studio Background shader
+ * ONCE per frame so stage preview, studio popover, and 30fps recording stay 100% synced.
+ */
+class AICameraStudioEngine {
+  private renderer: WebGLBeautyRenderer | null = null;
+  private visionResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
+
+  private faceLandmarker: FaceLandmarker | null = null;
+  private faceMeshStatus: AIEngineStatus = 'idle';
+  private faceLoadingPromise: Promise<void> | null = null;
+
+  private segmenter: ImageSegmenter | null = null;
+  private segmenterStatus: AIEngineStatus = 'idle';
+  private segmenterLoadingPromise: Promise<void> | null = null;
+
+  private faceMaskCanvas: HTMLCanvasElement;
+  private faceMaskCtx: CanvasRenderingContext2D | null;
+  private hasFaceMask = false;
+  private smoothedLandmarks: NormalizedLandmark2D[] | null = null;
+  private missedFaceFrames = 0;
+
+  private personMaskData: Uint8Array | null = null;
+  private personMaskWidth = 0;
+  private personMaskHeight = 0;
+  private temporalPersonAlpha: Float32Array | null = null;
+  private hasPersonMask = false;
+
+  private bgImageCache = new Map<string, HTMLImageElement>();
+
+  private lastFrameTimestamp = 0;
+  private lastFaceDetectAt = 0;
+  private lastSegmentAt = 0;
+  private lastRenderAt = 0;
+
+  private effectiveMode: 'fluid' | 'ultra' = resolveCameraPerformanceProfile('auto').effectiveMode;
+  private autoDowngradedToFluid = false;
+  private slowFrameStreak = 0;
+  private avgFrameMs = 0;
+
+  private listeners = new Set<(snap: AICameraStatusSnapshot) => void>();
+
+  constructor() {
+    this.faceMaskCanvas = document.createElement('canvas');
+    this.faceMaskCanvas.width = 128;
+    this.faceMaskCanvas.height = 72;
+    this.faceMaskCtx = this.faceMaskCanvas.getContext('2d');
+  }
+
+  private ensureRenderer(): WebGLBeautyRenderer {
+    if (!this.renderer) {
+      this.renderer = new WebGLBeautyRenderer(720, 405);
+      this.emitStatus();
+    }
+    return this.renderer;
+  }
+
+  public getStatus(): AICameraStatusSnapshot {
+    return {
+      webglReady: Boolean(this.renderer?.isSupported()),
+      faceMeshStatus: this.faceMeshStatus,
+      segmenterStatus: this.segmenterStatus,
+      effectiveMode: this.effectiveMode,
+      avgFrameMs: Math.round(this.avgFrameMs * 10) / 10,
+    };
+  }
+
+  public subscribeStatus(fn: (snap: AICameraStatusSnapshot) => void): () => void {
+    this.listeners.add(fn);
+    fn(this.getStatus());
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emitStatus() {
+    const snap = this.getStatus();
+    this.listeners.forEach((fn) => fn(snap));
+  }
+
+  private getVisionResolver() {
+    if (!this.visionResolverPromise) {
+      this.visionResolverPromise = FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+    }
+    return this.visionResolverPromise;
+  }
+
+  public ensureFaceLandmarkerLoaded() {
+    if (this.faceLandmarker || this.faceLoadingPromise || this.faceMeshStatus === 'fallback') {
+      return;
+    }
+    this.faceMeshStatus = 'loading';
+    this.emitStatus();
+
+    this.faceLoadingPromise = (async () => {
+      try {
+        const vision = await this.getVisionResolver();
+        try {
+          this.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: FACE_LANDMARKER_MODEL,
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+            minFaceDetectionConfidence: 0.45,
+            minFacePresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+        } catch {
+          // Retry with CPU delegate if WebGL delegate isn't supported
+          this.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: FACE_LANDMARKER_MODEL,
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+          });
+        }
+        this.faceMeshStatus = 'ready';
+      } catch {
+        this.faceMeshStatus = 'fallback';
+      } finally {
+        this.faceLoadingPromise = null;
+        this.emitStatus();
+      }
+    })();
+  }
+
+  public ensureSegmenterLoaded() {
+    if (this.segmenter || this.segmenterLoadingPromise || this.segmenterStatus === 'fallback') {
+      return;
+    }
+    this.segmenterStatus = 'loading';
+    this.emitStatus();
+
+    this.segmenterLoadingPromise = (async () => {
+      try {
+        const vision = await this.getVisionResolver();
+        let created: ImageSegmenter | null = null;
+        for (const modelUrl of SELFIE_SEGMENTER_MODELS) {
+          for (const delegate of ['GPU', 'CPU'] as const) {
+            try {
+              created = await ImageSegmenter.createFromOptions(vision, {
+                baseOptions: {
+                  modelAssetPath: modelUrl,
+                  delegate,
+                },
+                runningMode: 'VIDEO',
+                outputCategoryMask: false,
+                outputConfidenceMasks: true,
+              });
+              if (created) break;
+            } catch {
+              // try next delegate / model
+            }
+          }
+          if (created) break;
+        }
+
+        if (created) {
+          this.segmenter = created;
+          this.segmenterStatus = 'ready';
+        } else {
+          this.segmenterStatus = 'fallback';
+        }
+      } catch {
+        this.segmenterStatus = 'fallback';
+      } finally {
+        this.segmenterLoadingPromise = null;
+        this.emitStatus();
+      }
+    })();
+  }
+
+  private getOrLoadBgImage(src: string | null): HTMLImageElement | null {
+    if (!src) return null;
+    const cached = this.bgImageCache.get(src);
+    if (cached) return cached;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = src;
+    this.bgImageCache.set(src, img);
+    return img;
+  }
+
+  private updateFaceMask(video: HTMLVideoElement, tsMs: number) {
+    if (!this.faceLandmarker || !this.faceMaskCtx) return;
+    try {
+      const result = this.faceLandmarker.detectForVideo(video, tsMs);
+      const rawPts = result.faceLandmarks?.[0];
+      const ctx = this.faceMaskCtx;
+      const w = this.faceMaskCanvas.width;
+      const h = this.faceMaskCanvas.height;
+
+      if (!rawPts || rawPts.length < 400) {
+        this.missedFaceFrames++;
+        if (this.missedFaceFrames >= 2) {
+          this.smoothedLandmarks = null;
+          this.hasFaceMask = false;
+          ctx.clearRect(0, 0, w, h);
+        }
+        return;
+      }
+
+      this.missedFaceFrames = 0;
+      const pts = smoothLandmarksEMA(this.smoothedLandmarks, rawPts);
+      this.smoothedLandmarks = pts;
+
+      ctx.save();
+      ctx.clearRect(0, 0, w, h);
+
+      // 1) Red channel + Alpha=1: Full face skin oval (native feathered stroke, zero ctx.filter)
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        FACE_OVAL,
+        w,
+        h,
+        'rgba(255, 0, 0, 1)',
+        'rgba(180, 0, 0, 0.55)',
+        5
+      );
+
+      // 2) Green channel (additive): Targeted Under-Eye (Ojeras) lift crescents
+      ctx.globalCompositeOperation = 'lighter';
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        LEFT_UNDER_EYE,
+        w,
+        h,
+        'rgba(0, 235, 0, 1)',
+        'rgba(0, 120, 0, 1)',
+        3.5
+      );
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        RIGHT_UNDER_EYE,
+        w,
+        h,
+        'rgba(0, 235, 0, 1)',
+        'rgba(0, 120, 0, 1)',
+        3.5
+      );
+
+      // 3) Blue channel (additive): Dimensional Studio Key-Light Glow (cheekbones, forehead, nose)
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        LEFT_CHEEK_GLOW,
+        w,
+        h,
+        'rgba(0, 0, 215, 1)',
+        'rgba(0, 0, 110, 1)',
+        4.5
+      );
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        RIGHT_CHEEK_GLOW,
+        w,
+        h,
+        'rgba(0, 0, 215, 1)',
+        'rgba(0, 0, 110, 1)',
+        4.5
+      );
+      fillFeatheredPoly(
+        ctx,
+        pts,
+        FOREHEAD_GLOW,
+        w,
+        h,
+        'rgba(0, 0, 215, 1)',
+        'rgba(0, 0, 110, 1)',
+        4.5
+      );
+
+      ctx.strokeStyle = 'rgba(0, 0, 225, 1)';
+      ctx.lineWidth = Math.max(3, w * 0.032);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      NOSE_BRIDGE.forEach((idx, i) => {
+        const pt = pts[idx];
+        if (!pt) return;
+        if (i === 0) ctx.moveTo(pt.x * w, pt.y * h);
+        else ctx.lineTo(pt.x * w, pt.y * h);
+      });
+      ctx.stroke();
+
+      // 4) Protect Eyebrows & Outer Lips (R=0, G=0, B=0, Alpha=1)
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 1)';
+      for (const poly of [LEFT_BROW, RIGHT_BROW, LIPS_OUTER]) {
+        tracePoly(ctx, pts, poly, w, h);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // 5) Protect & tag Eyes & Inner Mouth (R=0, G=225, B=0, Alpha=1 -> enables eyeTeethZone)
+      ctx.lineWidth = 1.2;
+      ctx.fillStyle = 'rgba(0, 225, 0, 1)';
+      ctx.strokeStyle = 'rgba(0, 225, 0, 1)';
+      for (const poly of [LEFT_EYE, RIGHT_EYE, MOUTH_INNER]) {
+        tracePoly(ctx, pts, poly, w, h);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.restore();
+      this.hasFaceMask = true;
+    } catch {
+      // keep previous mask if a single frame fails
+    }
+  }
+
+  private updatePersonMask(video: HTMLVideoElement, tsMs: number) {
+    if (!this.segmenter) return;
+    try {
+      const result = this.segmenter.segmentForVideo(video, tsMs);
+      const mask = result.confidenceMasks?.[0];
+      if (!mask) {
+        result.close();
+        return;
+      }
+
+      const mw = mask.width;
+      const mh = mask.height;
+      const floats = mask.getAsFloat32Array();
+      const count = mw * mh;
+
+      if (
+        !this.personMaskData ||
+        !this.temporalPersonAlpha ||
+        mw !== this.personMaskWidth ||
+        mh !== this.personMaskHeight
+      ) {
+        this.personMaskWidth = mw;
+        this.personMaskHeight = mh;
+        this.personMaskData = new Uint8Array(count);
+        this.temporalPersonAlpha = new Float32Array(count);
+      }
+
+      const data = this.personMaskData;
+      const prev = this.temporalPersonAlpha;
+
+      // Temporal smoothing eliminates flicker around hair strands & shoulders (1-byte LUMINANCE)
+      for (let i = 0; i < count; i++) {
+        const raw = floats[i];
+        const smoothed = prev[i] * 0.28 + raw * 0.72;
+        prev[i] = smoothed;
+        data[i] = Math.max(0, Math.min(255, Math.round(smoothed * 255)));
+      }
+
+      this.hasPersonMask = true;
+      result.close();
+    } catch {
+      // preserve previous mask on transient error
+    }
+  }
+
+  /**
+   * Processes the current webcam frame ONCE (rate-capped by the active performance
+   * profile so multiple callers in the same frame reuse the exact same GPU output canvas).
+   */
+  public processFrame(
+    video: HTMLVideoElement,
+    config: FacecamConfig
+  ): HTMLCanvasElement | null {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      return null;
+    }
+
+    const renderer = this.ensureRenderer();
+    if (!renderer.isSupported()) {
+      return null;
+    }
+
+    if (config.performanceMode !== 'auto') {
+      this.autoDowngradedToFluid = false;
+      this.slowFrameStreak = 0;
+    }
+
+    const profile =
+      config.performanceMode === 'auto' && this.autoDowngradedToFluid
+        ? resolveCameraPerformanceProfile('fluid')
+        : resolveCameraPerformanceProfile(config.performanceMode);
+
+    if (profile.effectiveMode !== this.effectiveMode) {
+      this.effectiveMode = profile.effectiveMode;
+      this.emitStatus();
+    }
+
+    const now = performance.now();
+    // Deduplicate calls within profile frame interval (shared by Stage, Popover, and Recorder)
+    if (now - this.lastRenderAt < profile.frameIntervalMs) {
+      return renderer.canvas;
+    }
+    this.lastRenderAt = now;
+    const startMs = now;
+
+    // Trigger lazy AI model loading based on active features
+    const beautyActive =
+      config.beauty.smoothness > 0 ||
+      config.beauty.blemishReduce > 0 ||
+      config.beauty.underEyeLift > 0 ||
+      config.beauty.studioGlow > 0 ||
+      config.beauty.matteControl > 0 ||
+      config.beauty.eyeBrighten > 0;
+    if (beautyActive) {
+      this.ensureFaceLandmarkerLoaded();
+    }
+
+    const needsSeg = config.virtualBg.mode !== 'none';
+    if (needsSeg) {
+      this.ensureSegmenterLoaded();
+    }
+
+    // Strictly monotonic timestamp for MediaPipe VIDEO mode
+    const tsMs = Math.max(this.lastFrameTimestamp + 1, Math.round(now));
+    this.lastFrameTimestamp = tsMs;
+
+    // Stagger AI models so segmentation and face landmarks never block the same frame
+    let ranAiThisFrame = false;
+    if (needsSeg && this.segmenter && now - this.lastSegmentAt >= profile.segmentIntervalMs) {
+      this.lastSegmentAt = now;
+      this.updatePersonMask(video, tsMs);
+      ranAiThisFrame = true;
+    }
+    if (
+      !ranAiThisFrame &&
+      beautyActive &&
+      this.faceLandmarker &&
+      now - this.lastFaceDetectAt >= profile.faceDetectIntervalMs
+    ) {
+      this.lastFaceDetectAt = now;
+      this.updateFaceMask(video, tsMs);
+    }
+
+    // Resolve background image & ambient light-wrap tint
+    let bgImage: HTMLImageElement | null = null;
+    let ambientTint: [number, number, number] = [0.85, 0.85, 0.85];
+    if (config.virtualBg.mode === 'preset') {
+      const preset = getStudioBackgroundById(config.virtualBg.presetId);
+      bgImage = this.getOrLoadBgImage(preset.src);
+      ambientTint = preset.ambientTint;
+    } else if (config.virtualBg.mode === 'custom' && config.virtualBg.customImageUrl) {
+      bgImage = this.getOrLoadBgImage(config.virtualBg.customImageUrl);
+    }
+
+    const rendered = renderer.render({
+      video,
+      mirror: config.mirror,
+      maxWidth: profile.maxWidth,
+      quality: profile.shaderQuality,
+      beauty: config.beauty,
+      faceMaskCanvas: this.faceMaskCanvas,
+      hasFaceMask: this.hasFaceMask,
+      personMaskData: this.personMaskData,
+      personMaskWidth: this.personMaskWidth,
+      personMaskHeight: this.personMaskHeight,
+      hasPersonMask: this.hasPersonMask,
+      bgMode: config.virtualBg.mode,
+      bgImage,
+      bgBlur: config.virtualBg.bgBlur,
+      edgeSoftness: config.virtualBg.edgeSoftness,
+      ambientTint,
+    });
+
+    const elapsed = performance.now() - startMs;
+    this.avgFrameMs = this.avgFrameMs === 0 ? elapsed : this.avgFrameMs * 0.85 + elapsed * 0.15;
+
+    if (
+      config.performanceMode === 'auto' &&
+      !this.autoDowngradedToFluid &&
+      profile.effectiveMode === 'ultra'
+    ) {
+      if (elapsed > 22) {
+        this.slowFrameStreak++;
+        if (this.slowFrameStreak >= 18) {
+          this.autoDowngradedToFluid = true;
+          this.effectiveMode = 'fluid';
+          this.emitStatus();
+        }
+      } else if (elapsed <= 16 && this.slowFrameStreak > 0) {
+        this.slowFrameStreak--;
+      }
+    }
+
+    return rendered ? renderer.canvas : null;
+  }
+}
+
+export const aiCameraEngine = new AICameraStudioEngine();

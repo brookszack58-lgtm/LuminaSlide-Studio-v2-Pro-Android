@@ -1,0 +1,1179 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CameraOff,
+  Circle,
+  Eye,
+  FlipHorizontal2,
+  Image as ImageIcon,
+  Layers,
+  Mic,
+  MicOff,
+  Monitor,
+  Presentation,
+  Sparkles,
+  Upload,
+  UserRound,
+  X,
+} from 'lucide-react';
+import {
+  BEAUTY_PRESETS,
+  createBeautyScratchBuffers,
+  drawBeautifiedCameraFrame,
+  drawProcessedFacecamToContext,
+  type BeautyPresetId,
+  type CameraBeautySettings,
+  type CameraEnginePreference,
+  type CameraPerformanceMode,
+  type FacecamConfig,
+  type FacecamPosition,
+  type FacecamShape,
+  type StudioBgPresetId,
+  type VirtualBgMode,
+} from '../utils/cameraBeauty';
+import {
+  hideNativeCameraRect,
+  isNativeCameraAvailable,
+  syncNativeBeautyConfig,
+  syncNativeCameraRect,
+} from '../utils/nativeBridge';
+import { STUDIO_BACKGROUNDS } from '../data/studioBackgrounds';
+import { aiCameraEngine, type AICameraStatusSnapshot } from '../services/aiCameraEngine';
+import type { RecordingSourceMode } from '../services/videoRecorder';
+
+type StudioTab = 'record' | 'beauty' | 'background';
+
+const PERF_MODE_OPTIONS: Array<{ id: CameraPerformanceMode; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'fluid', label: 'Fluido (Sin lag)' },
+  { id: 'ultra', label: 'Ultra HD' },
+];
+
+const ENGINE_OPTIONS: Array<{ id: CameraEnginePreference; label: string }> = [
+  { id: 'native', label: 'CameraX GPU (APK)' },
+  { id: 'webgl', label: 'WebGL IA (Fondos)' },
+];
+
+interface CameraBeautyPopoverProps {
+  open: boolean;
+  onClose: () => void;
+  recording: boolean;
+  recordingMode: RecordingSourceMode;
+  onChangeRecordingMode: (mode: RecordingSourceMode) => void;
+  includeMic: boolean;
+  onToggleMic: () => void;
+  audioLevel: number;
+  micWarning: string | null;
+  facecamConfig: FacecamConfig;
+  onChangeFacecamConfig: (updater: (prev: FacecamConfig) => FacecamConfig) => void;
+  cameraActive: boolean;
+  nativeCameraActive?: boolean;
+  cameraLoading: boolean;
+  cameraError: string | null;
+  cameraVideoEl: HTMLVideoElement | null;
+  onToggleCamera: () => void;
+  onStartStopRecording: () => void;
+}
+
+const SHAPE_OPTIONS: Array<{ id: FacecamShape; label: string }> = [
+  { id: 'circle', label: 'Círculo' },
+  { id: 'card', label: 'Tarjeta' },
+  { id: 'wide', label: '16:9' },
+];
+
+const POSITION_OPTIONS: Array<{ id: FacecamPosition; label: string }> = [
+  { id: 'top-left', label: 'Sup. Izq' },
+  { id: 'top-right', label: 'Sup. Der' },
+  { id: 'bottom-left', label: 'Inf. Izq' },
+  { id: 'bottom-right', label: 'Inf. Der' },
+];
+
+export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
+  open,
+  onClose,
+  recording,
+  recordingMode,
+  onChangeRecordingMode,
+  includeMic,
+  onToggleMic,
+  audioLevel,
+  micWarning,
+  facecamConfig,
+  onChangeFacecamConfig,
+  cameraActive,
+  nativeCameraActive = false,
+  cameraLoading,
+  cameraError,
+  cameraVideoEl,
+  onToggleCamera,
+  onStartStopRecording,
+}) => {
+  const [activeTab, setActiveTab] = useState<StudioTab>('beauty');
+  const [compareSplit, setCompareSplit] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AICameraStatusSnapshot>(() =>
+    aiCameraEngine.getStatus()
+  );
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const customBgInputRef = useRef<HTMLInputElement | null>(null);
+  const facecamConfigRef = useRef(facecamConfig);
+  facecamConfigRef.current = facecamConfig;
+  const compareSplitRef = useRef(compareSplit);
+  compareSplitRef.current = compareSplit;
+
+  const nativeCapable = isNativeCameraAvailable();
+
+  useEffect(() => {
+    return aiCameraEngine.subscribeStatus(setAiStatus);
+  }, []);
+
+  // Sync native CameraX GPU beauty config when preview is open
+  useEffect(() => {
+    if (!open || !cameraActive || !nativeCameraActive) return;
+    syncNativeBeautyConfig(facecamConfig, compareSplit);
+  }, [open, cameraActive, nativeCameraActive, facecamConfig, compareSplit]);
+
+  // Sync native CameraX TextureView rect to the studio popover preview box
+  useEffect(() => {
+    if (!open || !cameraActive || !nativeCameraActive) return;
+    const el = previewBoxRef.current;
+    if (!el) return;
+
+    const pushRect = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 4 && r.height > 4) {
+        syncNativeCameraRect({
+          x: r.left,
+          y: r.top,
+          w: r.width,
+          h: r.height,
+          radius: 12,
+          visible: true,
+          drawBorder: false,
+        });
+      }
+    };
+
+    pushRect();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pushRect) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', pushRect);
+    window.addEventListener('scroll', pushRect, true);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', pushRect);
+      window.removeEventListener('scroll', pushRect, true);
+      hideNativeCameraRect();
+    };
+  }, [open, cameraActive, nativeCameraActive, activeTab]);
+
+  // Live GPU-filtered & virtual-background preview inside the studio panel (WebGL mode)
+  useEffect(() => {
+    if (!open || !cameraActive || nativeCameraActive || !cameraVideoEl) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const buffers = createBeautyScratchBuffers();
+    let rafId = 0;
+
+    const loop = () => {
+      const cfg = facecamConfigRef.current;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Checkerboard backdrop when Transparent Cutout mode is selected
+      if (cfg.virtualBg.mode === 'transparent') {
+        const cell = 12;
+        for (let y = 0; y < canvas.height; y += cell) {
+          for (let x = 0; x < canvas.width; x += cell) {
+            ctx.fillStyle = ((x / cell + y / cell) & 1) === 0 ? '#1A1F2B' : '#121620';
+            ctx.fillRect(x, y, cell, cell);
+          }
+        }
+      } else {
+        ctx.fillStyle = '#090B0E';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      const processed = aiCameraEngine.processFrame(cameraVideoEl, cfg);
+      if (processed) {
+        drawProcessedFacecamToContext(
+          ctx,
+          processed,
+          { x: 0, y: 0, w: canvas.width, h: canvas.height, radius: 12 },
+          {
+            transparentCutout: cfg.virtualBg.mode === 'transparent',
+            drawFrameBorder: false,
+          }
+        );
+
+        if (compareSplitRef.current && cameraVideoEl.videoWidth > 0 && cameraVideoEl.videoHeight > 0) {
+          const halfW = Math.round(canvas.width / 2);
+          const targetRatio = canvas.width / canvas.height;
+          const srcRatio = cameraVideoEl.videoWidth / cameraVideoEl.videoHeight;
+          let sx = 0;
+          let sy = 0;
+          let sw = cameraVideoEl.videoWidth;
+          let sh = cameraVideoEl.videoHeight;
+          if (srcRatio > targetRatio) {
+            sw = cameraVideoEl.videoHeight * targetRatio;
+            sx = (cameraVideoEl.videoWidth - sw) / 2;
+          } else {
+            sh = cameraVideoEl.videoWidth / targetRatio;
+            sy = (cameraVideoEl.videoHeight - sh) / 2;
+          }
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, halfW, canvas.height);
+          ctx.clip();
+          if (cfg.mirror) {
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+          }
+          ctx.drawImage(cameraVideoEl, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+          ctx.restore();
+
+          ctx.save();
+          ctx.strokeStyle = 'rgba(212, 168, 83, 0.9)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(halfW + 0.5, 0);
+          ctx.lineTo(halfW + 0.5, canvas.height);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else {
+        drawBeautifiedCameraFrame(
+          ctx,
+          cameraVideoEl,
+          { x: 0, y: 0, w: canvas.width, h: canvas.height, radius: 12 },
+          cfg,
+          buffers,
+          { drawFrameBorder: false }
+        );
+      }
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    rafId = window.requestAnimationFrame(loop);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [open, cameraActive, cameraVideoEl, activeTab]);
+
+  if (!open) return null;
+
+  const updateBeauty = (patch: Partial<CameraBeautySettings>) => {
+    onChangeFacecamConfig((prev) => ({
+      ...prev,
+      beauty: {
+        ...prev.beauty,
+        ...patch,
+      },
+    }));
+  };
+
+  const applyPreset = (presetId: BeautyPresetId) => {
+    const preset = BEAUTY_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    onChangeFacecamConfig((prev) => ({
+      ...prev,
+      beauty: {
+        presetId: preset.id,
+        ...preset.settings,
+      },
+    }));
+  };
+
+  const setVirtualBgMode = (mode: VirtualBgMode) => {
+    if (mode !== 'none') {
+      aiCameraEngine.ensureSegmenterLoaded();
+    }
+    onChangeFacecamConfig((prev) => ({
+      ...prev,
+      virtualBg: {
+        ...prev.virtualBg,
+        mode,
+      },
+    }));
+  };
+
+  const selectStudioBgPreset = (presetId: StudioBgPresetId) => {
+    aiCameraEngine.ensureSegmenterLoaded();
+    onChangeFacecamConfig((prev) => ({
+      ...prev,
+      virtualBg: {
+        ...prev.virtualBg,
+        mode: 'preset',
+        presetId,
+      },
+    }));
+  };
+
+  const handleCustomBgUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : null;
+      if (!dataUrl) return;
+      aiCameraEngine.ensureSegmenterLoaded();
+      onChangeFacecamConfig((prev) => ({
+        ...prev,
+        virtualBg: {
+          ...prev.virtualBg,
+          mode: 'custom',
+          customImageUrl: dataUrl,
+        },
+      }));
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const beauty = facecamConfig.beauty;
+  const vbg = facecamConfig.virtualBg;
+
+  return (
+    <div
+      id="panel-camera-studio"
+      className="fixed top-[58px] right-3 z-[60] w-[min(436px,calc(100vw-24px))] max-h-[calc(100dvh-74px)] rounded-2xl bg-[#11141A]/98 backdrop-blur-xl border border-white/[0.12] shadow-[0_24px_70px_rgba(0,0,0,0.78)] flex flex-col overflow-hidden"
+    >
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-[#D4A853]/15 border border-[#D4A853]/30 flex items-center justify-center text-[#D4A853] shrink-0">
+            <Sparkles className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-[13px] font-semibold text-[#F1F5F9] truncate">
+              Estudio de Cámara IA y Grabación
+            </h3>
+            <p className="text-[10px] text-[#94A3B8] truncate">
+              Belleza Facial GPU · Fondos Realistas IA · Escena y Pantalla
+            </p>
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          aria-label="Cerrar panel de cámara"
+          className="w-7 h-7 rounded-lg bg-[#181C24] hover:bg-[#222834] text-[#94A3B8] hover:text-white flex items-center justify-center shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Persistent Compact Camera Bar & Live Preview */}
+      <div className="px-4 pt-3 pb-2.5 bg-[#0C0F14] border-b border-white/[0.07] space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {cameraActive ? (
+              <Camera className="w-4 h-4 text-[#D4A853] shrink-0" />
+            ) : (
+              <CameraOff className="w-4 h-4 text-[#64748B] shrink-0" />
+            )}
+            <span className="text-[11.5px] font-medium text-[#F1F5F9] truncate">
+              {cameraActive ? 'Cámara en vivo activa' : 'Cámara del presentador apagada'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {cameraActive && (
+              <button
+                id="btn-beauty-compare-split"
+                type="button"
+                onClick={() => setCompareSplit((prev) => !prev)}
+                className={`h-7 px-2.5 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 border transition ${
+                  compareSplit
+                    ? 'bg-[#D4A853]/20 text-[#F3CF86] border-[#D4A853]/65'
+                    : 'bg-[#181C24] text-[#E2E8F0] border-white/15 hover:border-[#D4A853]/50'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                {compareSplit ? 'A/B activo' : 'Antes / Después'}
+              </button>
+            )}
+            <button
+              id="btn-studio-toggle-camera"
+              disabled={cameraLoading}
+              onClick={onToggleCamera}
+              className={`h-7 px-3 rounded-lg text-[11px] font-semibold border transition shrink-0 ${
+                cameraActive
+                  ? 'bg-[#D4A853] text-[#090B0E] border-[#D4A853]'
+                  : 'bg-[#181C24] text-[#E2E8F0] border-white/15 hover:border-[#D4A853]/60'
+              }`}
+            >
+              {cameraLoading ? 'Iniciando...' : cameraActive ? 'Apagar' : 'Activar cámara'}
+            </button>
+          </div>
+        </div>
+
+        {cameraError && (
+          <p className="text-[10px] text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-2.5 py-1.5">
+            {cameraError}
+          </p>
+        )}
+
+        {cameraActive && (
+          <div className="space-y-1.5">
+            <div
+              ref={previewBoxRef}
+              className="relative rounded-xl overflow-hidden bg-[#090B0E] border border-white/[0.1] aspect-[16/9]"
+            >
+              {!nativeCameraActive && (
+                <>
+                  <canvas
+                    ref={previewCanvasRef}
+                    width={400}
+                    height={225}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute top-2 left-2 flex flex-wrap gap-1">
+                    <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 backdrop-blur-sm">
+                      {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
+                    </span>
+                    {vbg.mode !== 'none' && (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#38BDF8] border border-[#38BDF8]/35 backdrop-blur-sm">
+                        {vbg.mode === 'blur'
+                          ? 'Fondo DSLR'
+                          : vbg.mode === 'transparent'
+                            ? 'Sin fondo (Silueta)'
+                            : vbg.mode === 'custom'
+                              ? 'Fondo propio'
+                              : STUDIO_BACKGROUNDS.find((b) => b.id === vbg.presetId)?.name || 'Fondo IA'}
+                      </span>
+                    )}
+                  </div>
+                  {compareSplit && (
+                    <>
+                      <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-black/70 text-[#E2E8F0] border border-white/15 pointer-events-none">
+                        Original
+                      </span>
+                      <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 pointer-events-none">
+                        Beauty IA
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+            {nativeCameraActive && (
+              <div className="flex items-center justify-between px-1 text-[9.5px] text-[#94A3B8]">
+                <span className="text-[#D4A853] font-medium">
+                  {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
+                </span>
+                <span>
+                  {compareSplit ? 'Izq: Original · Der: Beauty GPU' : 'Vista nativa CameraX GPU'}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3 Studio Tabs */}
+        <div className="grid grid-cols-3 gap-1 bg-[#141821] p-1 rounded-xl border border-white/[0.07]">
+          <button
+            id="tab-studio-beauty"
+            onClick={() => setActiveTab('beauty')}
+            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+              activeTab === 'beauty'
+                ? 'bg-[#D4A853] text-[#090B0E]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Belleza IA
+          </button>
+          <button
+            id="tab-studio-background"
+            onClick={() => setActiveTab('background')}
+            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+              activeTab === 'background'
+                ? 'bg-[#38BDF8] text-[#090B0E]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            Fondos IA
+          </button>
+          <button
+            id="tab-studio-record"
+            onClick={() => setActiveTab('record')}
+            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+              activeTab === 'record'
+                ? 'bg-[#10B981] text-[#090B0E]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            Grabación
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Tab Body */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        {/* TAB 1: PRO AI BEAUTY */}
+        {activeTab === 'beauty' && (
+          <div className="space-y-3.5">
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Eye className="w-4 h-4 text-[#D4A853] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#F1F5F9]">
+                      {nativeCameraActive
+                        ? 'Motor Nativo CameraX + OpenGL ES 2.0'
+                        : 'Motor Editorial GPU + Malla Facial 468 pts'}
+                    </div>
+                    <div className="text-[9.5px] text-[#94A3B8]">
+                      Separación de frecuencias, anti-brillo y ojos nítidos
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-[9.5px] font-semibold px-2 py-0.5 rounded-full shrink-0 border ${
+                    nativeCameraActive || aiStatus.faceMeshStatus === 'ready'
+                      ? 'bg-[#10B981]/15 text-[#34D399] border-[#10B981]/35'
+                      : aiStatus.faceMeshStatus === 'loading'
+                        ? 'bg-[#D4A853]/15 text-[#F3CF86] border-[#D4A853]/35'
+                        : 'bg-white/5 text-[#CBD5E1] border-white/10'
+                  }`}
+                >
+                  {nativeCameraActive
+                    ? 'CameraX GPU · Nativo'
+                    : `${
+                        aiStatus.faceMeshStatus === 'ready'
+                          ? 'IA 468 pts'
+                          : aiStatus.faceMeshStatus === 'loading'
+                            ? 'Cargando IA…'
+                            : 'GPU Activo'
+                      } · ${aiStatus.effectiveMode === 'fluid' ? 'Fluido' : 'Ultra'}`}
+                </span>
+              </div>
+
+              {nativeCapable && (
+                <div className="grid grid-cols-2 gap-1 bg-[#10141C] p-1 rounded-lg border border-white/[0.06]">
+                  {ENGINE_OPTIONS.map((opt) => {
+                    const selected = facecamConfig.cameraEnginePreference === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        id={`btn-engine-${opt.id}`}
+                        type="button"
+                        onClick={() =>
+                          onChangeFacecamConfig((prev) => ({
+                            ...prev,
+                            cameraEnginePreference: opt.id,
+                          }))
+                        }
+                        className={`h-6 rounded-md text-[10px] font-semibold transition ${
+                          selected
+                            ? 'bg-[#10B981]/20 text-[#6EE7B7] border border-[#10B981]/50'
+                            : 'text-[#94A3B8] hover:text-white border border-transparent'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1 bg-[#10141C] p-1 rounded-lg border border-white/[0.06]">
+                {PERF_MODE_OPTIONS.map((opt) => {
+                  const selected = facecamConfig.performanceMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      id={`btn-perf-${opt.id}`}
+                      type="button"
+                      onClick={() =>
+                        onChangeFacecamConfig((prev) => ({
+                          ...prev,
+                          performanceMode: opt.id,
+                        }))
+                      }
+                      className={`h-6 rounded-md text-[10px] font-semibold transition ${
+                        selected
+                          ? 'bg-[#D4A853]/22 text-[#F3CF86] border border-[#D4A853]/55'
+                          : 'text-[#94A3B8] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Beauty Presets */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {BEAUTY_PRESETS.map((preset) => {
+                const active = beauty.presetId === preset.id;
+                const isOriginal = preset.id === 'original';
+                return (
+                  <button
+                    key={preset.id}
+                    id={`btn-beauty-preset-${preset.id}`}
+                    onClick={() => applyPreset(preset.id)}
+                    className={`p-2.5 rounded-xl border text-left transition ${
+                      active
+                        ? 'bg-[#D4A853]/16 border-[#D4A853]/65 text-white'
+                        : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                    }`}
+                  >
+                    <div className="text-[11.5px] font-semibold leading-tight">{preset.name}</div>
+                    <div className="text-[9.5px] text-[#94A3B8] leading-snug mt-0.5">
+                      {preset.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Precision Sliders */}
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+              <SliderRow
+                label="Suavizar piel (natural)"
+                valueLabel={`${beauty.smoothness}%`}
+                min={0}
+                max={100}
+                value={beauty.smoothness}
+                onChange={(v) => updateBeauty({ smoothness: v })}
+              />
+              <SliderRow
+                label="Textura natural de piel (DSLR)"
+                valueLabel={`${beauty.skinTextureKeep}%`}
+                min={0}
+                max={100}
+                value={beauty.skinTextureKeep}
+                onChange={(v) => updateBeauty({ skinTextureKeep: v })}
+              />
+              <SliderRow
+                label="Eliminar manchas y rojeces"
+                valueLabel={`${beauty.blemishReduce}%`}
+                min={0}
+                max={100}
+                value={beauty.blemishReduce}
+                onChange={(v) => updateBeauty({ blemishReduce: v })}
+              />
+              <SliderRow
+                label="Control anti-brillo (Matte)"
+                valueLabel={`${beauty.matteControl}%`}
+                min={0}
+                max={100}
+                value={beauty.matteControl}
+                onChange={(v) => updateBeauty({ matteControl: v })}
+              />
+              <SliderRow
+                label="Aclarar ojeras (Zona ocular IA)"
+                valueLabel={`${beauty.underEyeLift}%`}
+                min={0}
+                max={100}
+                value={beauty.underEyeLift}
+                onChange={(v) => updateBeauty({ underEyeLift: v })}
+              />
+              <SliderRow
+                label="Brillo en ojos y sonrisa (IA)"
+                valueLabel={`${beauty.eyeBrighten}%`}
+                min={0}
+                max={100}
+                value={beauty.eyeBrighten}
+                onChange={(v) => updateBeauty({ eyeBrighten: v })}
+              />
+              <SliderRow
+                label="Luminosidad de estudio (Pómulos / Nariz)"
+                valueLabel={`${beauty.studioGlow}%`}
+                min={0}
+                max={100}
+                value={beauty.studioGlow}
+                onChange={(v) => updateBeauty({ studioGlow: v })}
+              />
+              <SliderRow
+                label="Nitidez en ojos, cejas y barba"
+                valueLabel={`${beauty.definition}%`}
+                min={0}
+                max={100}
+                value={beauty.definition}
+                onChange={(v) => updateBeauty({ definition: v })}
+              />
+              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-white/[0.06]">
+                <SliderRow
+                  label="Luz de estudio"
+                  valueLabel={
+                    beauty.brightness > 0 ? `+${beauty.brightness}` : `${beauty.brightness}`
+                  }
+                  min={-20}
+                  max={30}
+                  value={beauty.brightness}
+                  onChange={(v) => updateBeauty({ brightness: v })}
+                />
+                <SliderRow
+                  label="Tono cálido"
+                  valueLabel={beauty.warmth > 0 ? `+${beauty.warmth}` : `${beauty.warmth}`}
+                  min={-15}
+                  max={25}
+                  value={beauty.warmth}
+                  onChange={(v) => updateBeauty({ warmth: v })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: AI VIRTUAL BACKGROUNDS */}
+        {activeTab === 'background' && (
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#181C24] border border-white/[0.08]">
+              <div className="flex items-center gap-2">
+                <UserRound className="w-4 h-4 text-[#38BDF8] shrink-0" />
+                <div>
+                  <div className="text-[11px] font-semibold text-[#F1F5F9]">
+                    Recorte Inteligente de Fondo (IA en Vivo)
+                  </div>
+                  <div className="text-[9.5px] text-[#94A3B8]">
+                    Oculta todo detrás de ti; solo se ve tu cuerpo y rostro
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`text-[9.5px] font-semibold px-2 py-0.5 rounded-full shrink-0 border ${
+                  aiStatus.segmenterStatus === 'ready'
+                    ? 'bg-[#10B981]/15 text-[#34D399] border-[#10B981]/35'
+                    : aiStatus.segmenterStatus === 'loading'
+                      ? 'bg-[#38BDF8]/15 text-[#7DD3FC] border-[#38BDF8]/35'
+                      : 'bg-white/5 text-[#CBD5E1] border-white/10'
+                }`}
+              >
+                {aiStatus.segmenterStatus === 'ready'
+                  ? 'Recorte listo'
+                  : aiStatus.segmenterStatus === 'loading'
+                    ? 'Cargando IA…'
+                    : 'Listo al elegir'}
+              </span>
+            </div>
+
+            {/* Quick Cutout Modes */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                id="btn-bg-mode-none"
+                onClick={() => setVirtualBgMode('none')}
+                className={`p-2 rounded-xl border text-center transition ${
+                  vbg.mode === 'none'
+                    ? 'bg-[#D4A853]/16 border-[#D4A853]/65 text-white'
+                    : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                }`}
+              >
+                <div className="text-[11px] font-semibold">Fondo real</div>
+                <div className="text-[9px] text-[#94A3B8]">Sin recorte</div>
+              </button>
+
+              <button
+                id="btn-bg-mode-blur"
+                onClick={() => setVirtualBgMode('blur')}
+                className={`p-2 rounded-xl border text-center transition ${
+                  vbg.mode === 'blur'
+                    ? 'bg-[#38BDF8]/16 border-[#38BDF8]/65 text-white'
+                    : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                }`}
+              >
+                <div className="text-[11px] font-semibold">Bokeh DSLR</div>
+                <div className="text-[9px] text-[#94A3B8]">Desenfocar atrás</div>
+              </button>
+
+              <button
+                id="btn-bg-mode-transparent"
+                onClick={() => setVirtualBgMode('transparent')}
+                className={`p-2 rounded-xl border text-center transition ${
+                  vbg.mode === 'transparent'
+                    ? 'bg-[#10B981]/16 border-[#10B981]/65 text-white'
+                    : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                }`}
+              >
+                <div className="text-[11px] font-semibold">Solo tu silueta</div>
+                <div className="text-[9px] text-[#94A3B8]">Sin fondo</div>
+              </button>
+            </div>
+
+            {/* 4 Realistic Photorealistic Studio Room Presets */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  Fondos de Estudio Realistas
+                </span>
+                <button
+                  id="btn-bg-upload-custom"
+                  onClick={() => customBgInputRef.current?.click()}
+                  className="text-[10.5px] font-medium text-[#38BDF8] hover:text-[#7DD3FC] inline-flex items-center gap-1"
+                >
+                  <Upload className="w-3 h-3" />
+                  Subir mi foto
+                </button>
+                <input
+                  ref={customBgInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleCustomBgUpload}
+                  className="hidden"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {STUDIO_BACKGROUNDS.map((bg) => {
+                  const selected = vbg.mode === 'preset' && vbg.presetId === bg.id;
+                  return (
+                    <button
+                      key={bg.id}
+                      id={`btn-bg-preset-${bg.id}`}
+                      onClick={() => selectStudioBgPreset(bg.id)}
+                      className={`group relative rounded-xl overflow-hidden border text-left transition ${
+                        selected
+                          ? 'border-[#38BDF8] ring-2 ring-[#38BDF8]/35'
+                          : 'border-white/[0.1] hover:border-white/30'
+                      }`}
+                    >
+                      <div className="aspect-[16/9] w-full bg-[#090B0E] overflow-hidden">
+                        <img
+                          src={bg.src}
+                          alt={bg.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      </div>
+                      <div className="px-2.5 py-1.5 bg-[#141821]">
+                        <div className="text-[11px] font-semibold text-[#F1F5F9] leading-tight">
+                          {bg.name}
+                        </div>
+                        <div className="text-[9.5px] text-[#94A3B8] leading-tight">
+                          {bg.subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {vbg.customImageUrl && (
+                <button
+                  onClick={() => setVirtualBgMode('custom')}
+                  className={`w-full p-2 rounded-xl border flex items-center gap-2.5 transition ${
+                    vbg.mode === 'custom'
+                      ? 'bg-[#38BDF8]/15 border-[#38BDF8]/60 text-white'
+                      : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1]'
+                  }`}
+                >
+                  <img
+                    src={vbg.customImageUrl}
+                    alt="Fondo personalizado"
+                    referrerPolicy="no-referrer"
+                    className="w-14 h-8 rounded object-cover border border-white/10"
+                  />
+                  <div className="text-left">
+                    <div className="text-[11px] font-semibold">Mi fondo personalizado</div>
+                    <div className="text-[9.5px] text-[#94A3B8]">Imagen cargada desde tu equipo</div>
+                  </div>
+                </button>
+              )}
+            </div>
+
+            {/* Realism Fine-Tuning Sliders */}
+            {vbg.mode !== 'none' && (
+              <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+                {vbg.mode !== 'transparent' && (
+                  <SliderRow
+                    label="Desenfoque profesional del fondo (DSLR)"
+                    valueLabel={`${vbg.bgBlur}%`}
+                    min={0}
+                    max={100}
+                    value={vbg.bgBlur}
+                    onChange={(val) =>
+                      onChangeFacecamConfig((prev) => ({
+                        ...prev,
+                        virtualBg: { ...prev.virtualBg, bgBlur: val },
+                      }))
+                    }
+                  />
+                )}
+                <SliderRow
+                  label="Suavizado realista de bordes (cabello/hombros)"
+                  valueLabel={`${vbg.edgeSoftness}%`}
+                  min={0}
+                  max={100}
+                  value={vbg.edgeSoftness}
+                  onChange={(val) =>
+                    onChangeFacecamConfig((prev) => ({
+                      ...prev,
+                      virtualBg: { ...prev.virtualBg, edgeSoftness: val },
+                    }))
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: RECORDING, MICROPHONE & CAMERA LAYOUT */}
+        {activeTab === 'record' && (
+          <div className="space-y-3.5">
+            {/* Recording Source Mode */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  ¿Qué deseas grabar?
+                </span>
+                {recording && (
+                  <span className="text-[10px] text-amber-300">
+                    Detén la grabación para cambiar
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  id="btn-rec-mode-stage"
+                  disabled={recording}
+                  onClick={() => onChangeRecordingMode('stage')}
+                  className={`p-2.5 rounded-xl border text-left transition ${
+                    recordingMode === 'stage'
+                      ? 'bg-[#D4A853]/14 border-[#D4A853]/60 text-white'
+                      : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                  } disabled:opacity-50`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <Presentation
+                      className={`w-4 h-4 ${
+                        recordingMode === 'stage' ? 'text-[#D4A853]' : 'text-[#94A3B8]'
+                      }`}
+                    />
+                    <span className="text-[11px] font-semibold">Escena 16:9 Limpia</span>
+                  </div>
+                  <p className="text-[10px] text-[#94A3B8] leading-snug">
+                    Solo láminas, cámara con fondo virtual y voz sin mostrar tu guion.
+                  </p>
+                </button>
+
+                <button
+                  id="btn-rec-mode-screen"
+                  disabled={recording}
+                  onClick={() => onChangeRecordingMode('screen')}
+                  className={`p-2.5 rounded-xl border text-left transition ${
+                    recordingMode === 'screen'
+                      ? 'bg-[#38BDF8]/14 border-[#38BDF8]/60 text-white'
+                      : 'bg-[#181C24] border-white/[0.08] text-[#CBD5E1] hover:border-white/20'
+                  } disabled:opacity-50`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <Monitor
+                      className={`w-4 h-4 ${
+                        recordingMode === 'screen' ? 'text-[#38BDF8]' : 'text-[#94A3B8]'
+                      }`}
+                    />
+                    <span className="text-[11px] font-semibold">Pantalla / Pestaña</span>
+                  </div>
+                  <p className="text-[10px] text-[#94A3B8] leading-snug">
+                    Captura la página completa o ventana que estás presentando.
+                  </p>
+                </button>
+              </div>
+            </section>
+
+            {/* Microphone & Live VU */}
+            <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {includeMic ? (
+                    <Mic className="w-4 h-4 text-[#10B981] shrink-0" />
+                  ) : (
+                    <MicOff className="w-4 h-4 text-[#64748B] shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[#F1F5F9]">
+                      Grabar mi voz (Micrófono)
+                    </div>
+                    <div className="text-[10px] text-[#94A3B8]">
+                      {includeMic
+                        ? 'Reducción de ruido y ganancia automática activadas'
+                        : 'Se grabará el video en silencio'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  id="btn-toggle-mic"
+                  disabled={recording}
+                  onClick={onToggleMic}
+                  className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition shrink-0 ${
+                    includeMic
+                      ? 'bg-[#10B981]/20 border-[#10B981]/50 text-[#34D399]'
+                      : 'bg-[#0F131A] border-white/10 text-[#94A3B8]'
+                  } disabled:opacity-50`}
+                >
+                  {includeMic ? 'Activo' : 'Silenciado'}
+                </button>
+              </div>
+
+              {recording && includeMic && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-[#94A3B8]">
+                    <span>Nivel de voz en vivo</span>
+                    <span className="text-[#10B981] font-mono">
+                      {Math.round(audioLevel * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[#090B0E] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#10B981] via-[#34D399] to-[#D4A853] transition-[width] duration-75"
+                      style={{ width: `${Math.max(4, Math.round(audioLevel * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {micWarning && (
+                <p className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                  {micWarning}
+                </p>
+              )}
+            </section>
+
+            {/* Facecam Placement & Shape */}
+            <section className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-3">
+              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[#F1F5F9]">
+                <Layers className="w-3.5 h-3.5 text-[#D4A853]" />
+                Encuadre de tu cámara en la escena
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <span className="text-[10px] text-[#94A3B8]">Forma</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {SHAPE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        onClick={() =>
+                          onChangeFacecamConfig((prev) => ({ ...prev, shape: opt.id }))
+                        }
+                        className={`h-7 rounded-md text-[10px] font-medium border transition ${
+                          facecamConfig.shape === opt.id
+                            ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#F3CF86]'
+                            : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[10px] text-[#94A3B8]">Posición</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {POSITION_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        onClick={() =>
+                          onChangeFacecamConfig((prev) => ({ ...prev, position: opt.id }))
+                        }
+                        className={`h-6 rounded-md text-[9.5px] font-medium border transition ${
+                          facecamConfig.position === opt.id
+                            ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#F3CF86]'
+                            : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="flex-1 space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[#94A3B8]">Tamaño en pantalla</span>
+                    <span className="text-[#E2E8F0] font-mono">{facecamConfig.sizePct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={14}
+                    max={34}
+                    value={facecamConfig.sizePct}
+                    onChange={(e) =>
+                      onChangeFacecamConfig((prev) => ({
+                        ...prev,
+                        sizePct: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  onClick={() =>
+                    onChangeFacecamConfig((prev) => ({ ...prev, mirror: !prev.mirror }))
+                  }
+                  title="Efecto espejo horizontal"
+                  className={`h-8 px-2.5 rounded-lg text-[10px] font-medium border inline-flex items-center gap-1 shrink-0 ${
+                    facecamConfig.mirror
+                      ? 'bg-[#D4A853]/15 border-[#D4A853]/50 text-[#F3CF86]'
+                      : 'bg-[#0F131A] border-white/[0.08] text-[#94A3B8]'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" />
+                  Espejo
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
+
+      {/* Footer Quick Action */}
+      <div className="px-4 py-3 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
+        <span className="text-[10px] text-[#94A3B8] truncate">
+          {recordingMode === 'screen' ? 'Pantalla/Pestaña' : 'Escena 16:9 HD'}
+          {includeMic ? ' · Con voz' : ' · Sin voz'}
+          {vbg.mode !== 'none' ? ' · Fondo IA' : ''}
+        </span>
+        <button
+          id="btn-studio-record-now"
+          onClick={() => {
+            onStartStopRecording();
+            if (!recording) onClose();
+          }}
+          className={`h-8 px-3.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition shrink-0 ${
+            recording
+              ? 'bg-red-500 hover:bg-red-600 text-white'
+              : 'bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E]'
+          }`}
+        >
+          <Circle className="w-3 h-3 fill-current" />
+          {recording ? 'Detener grabación' : 'Iniciar grabación'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const SliderRow: React.FC<{
+  label: string;
+  valueLabel: string;
+  min: number;
+  max: number;
+  value: number;
+  onChange: (v: number) => void;
+}> = ({ label, valueLabel, min, max, value, onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between text-[10.5px]">
+      <span className="text-[#CBD5E1]">{label}</span>
+      <span className="text-[#D4A853] font-mono tabular-nums">{valueLabel}</span>
+    </div>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full accent-[#D4A853] h-1.5 cursor-pointer"
+    />
+  </div>
+);
