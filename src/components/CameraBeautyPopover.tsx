@@ -40,6 +40,8 @@ import {
   type FacecamConfig,
   type FacecamPosition,
   type FacecamShape,
+  type PhotoAvatarBgMode,
+  type PhotoAvatarConfig,
   type StudioBgPresetId,
   type VirtualBgMode,
 } from '../utils/cameraBeauty';
@@ -66,7 +68,7 @@ import type {
   VerticalLayoutMode,
 } from '../services/videoRecorder';
 
-type StudioTab = 'record' | 'beauty' | 'background';
+type StudioTab = 'record' | 'beauty' | 'background' | 'avatar';
 
 export interface RemoteCameraHostUiState {
   status: 'idle' | 'waiting' | 'connected' | 'error';
@@ -226,6 +228,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const customBgInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const facecamConfigRef = useRef(facecamConfig);
   facecamConfigRef.current = facecamConfig;
   const compareSplitRef = useRef(compareSplit);
@@ -234,6 +237,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   isRemoteHdRef.current = cameraSource === 'remote';
 
   const nativeCapable = isNativeCameraAvailable();
+  const avatarEnabled = Boolean(facecamConfig.photoAvatar?.enabled);
 
   useEffect(() => {
     return aiCameraEngine.subscribeStatus(setAiStatus);
@@ -280,9 +284,9 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
     };
   }, [open, cameraActive, nativeCameraActive, activeTab]);
 
-  // Live GPU-filtered & virtual-background preview inside the studio panel (WebGL mode)
+  // Live GPU-filtered, virtual-background, or 2.5D Photo Avatar preview inside the studio panel
   useEffect(() => {
-    if (!open || !cameraActive || nativeCameraActive || !cameraVideoEl) return;
+    if (!open || nativeCameraActive || (!avatarEnabled && (!cameraActive || !cameraVideoEl))) return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -300,26 +304,43 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
       lastDraw = now;
 
       const cfg = facecamConfigRef.current;
+      const isAvatar = Boolean(cfg.photoAvatar?.enabled);
+      const isTransparent = isAvatar
+        ? cfg.photoAvatar.bgMode === 'transparent' ||
+          (cfg.photoAvatar.bgMode === 'virtual-bg' && cfg.virtualBg.mode === 'transparent')
+        : cfg.virtualBg.mode === 'transparent';
+
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      if (cfg.virtualBg.mode !== 'transparent') {
+      if (!isTransparent) {
         ctx.fillStyle = '#090B0E';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
-      const processed = aiCameraEngine.processFrame(cameraVideoEl, cfg, isRemoteHdRef.current);
+      const processed = aiCameraEngine.processFrame(
+        cameraVideoEl,
+        cfg,
+        isRemoteHdRef.current
+      );
       if (processed) {
         drawProcessedFacecamToContext(
           ctx,
           processed,
           { x: 0, y: 0, w: canvas.width, h: canvas.height, radius: 12 },
           {
-            transparentCutout: cfg.virtualBg.mode === 'transparent',
+            transparentCutout: isTransparent,
             drawFrameBorder: false,
           }
         );
 
-        if (compareSplitRef.current && cameraVideoEl.videoWidth > 0 && cameraVideoEl.videoHeight > 0) {
+        // Privacy invariant: NEVER draw raw camera A/B split while Photo Avatar mode is ON
+        if (
+          !isAvatar &&
+          compareSplitRef.current &&
+          cameraVideoEl &&
+          cameraVideoEl.videoWidth > 0 &&
+          cameraVideoEl.videoHeight > 0
+        ) {
           const halfW = Math.round(canvas.width / 2);
           const targetRatio = canvas.width / canvas.height;
           const srcRatio = cameraVideoEl.videoWidth / cameraVideoEl.videoHeight;
@@ -355,7 +376,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           ctx.stroke();
           ctx.restore();
         }
-      } else {
+      } else if (!isAvatar && cameraVideoEl) {
         drawBeautifiedCameraFrame(
           ctx,
           cameraVideoEl,
@@ -370,7 +391,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
 
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [open, cameraActive, nativeCameraActive, cameraVideoEl, activeTab]);
+  }, [open, cameraActive, nativeCameraActive, cameraVideoEl, activeTab, avatarEnabled, facecamConfig.photoAvatar?.photoDataUrl]);
 
   if (!open) return null;
 
@@ -442,8 +463,75 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
     e.target.value = '';
   };
 
+  const updatePhotoAvatar = (patch: Partial<PhotoAvatarConfig>) => {
+    onChangeFacecamConfig((prev) => {
+      const nextAvatar: PhotoAvatarConfig = {
+        ...prev.photoAvatar,
+        ...patch,
+      };
+      return {
+        ...prev,
+        enabled: patch.enabled ? true : prev.enabled,
+        photoAvatar: nextAvatar,
+      };
+    });
+  };
+
+  const handleAvatarPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : null;
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 768;
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const w = Math.max(2, Math.round((img.naturalWidth || 1) * scale));
+        const h = Math.max(2, Math.round((img.naturalHeight || 1) * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = c.toDataURL('image/jpeg', 0.88);
+        setCompareSplit(false);
+        updatePhotoAvatar({ photoDataUrl: compressed, enabled: true });
+        void aiCameraEngine.preparePhotoAvatar(compressed, facecamConfig.photoAvatar.removePhotoBg);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleCaptureAvatarFromCamera = () => {
+    if (!cameraVideoEl || cameraVideoEl.readyState < 2 || !cameraVideoEl.videoWidth) return;
+    const maxDim = 768;
+    const scale = Math.min(1, maxDim / Math.max(cameraVideoEl.videoWidth, cameraVideoEl.videoHeight));
+    const w = Math.max(2, Math.round(cameraVideoEl.videoWidth * scale));
+    const h = Math.max(2, Math.round(cameraVideoEl.videoHeight * scale));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    if (facecamConfig.mirror) {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(cameraVideoEl, 0, 0, w, h);
+    const compressed = c.toDataURL('image/jpeg', 0.88);
+    setCompareSplit(false);
+    updatePhotoAvatar({ photoDataUrl: compressed, enabled: true });
+    void aiCameraEngine.preparePhotoAvatar(compressed, facecamConfig.photoAvatar.removePhotoBg);
+  };
+
   const beauty = facecamConfig.beauty;
   const vbg = facecamConfig.virtualBg;
+  const avatar = facecamConfig.photoAvatar;
 
   return (
     <div
@@ -525,7 +613,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {cameraActive && (
+            {cameraActive && !avatarEnabled && (
               <button
                 id="btn-beauty-compare-split"
                 type="button"
@@ -705,7 +793,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           </div>
         )}
 
-        {cameraActive && (
+        {(cameraActive || (avatarEnabled && Boolean(avatar.photoDataUrl))) && (
           <div className="space-y-1.5">
             <div
               ref={previewBoxRef}
@@ -718,47 +806,77 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     width={400}
                     height={225}
                     className={`w-full h-full object-cover ${
-                      vbg.mode === 'transparent' ? 'transparency-grid' : ''
+                      avatarEnabled
+                        ? avatar.bgMode === 'transparent' ||
+                          (avatar.bgMode === 'virtual-bg' && vbg.mode === 'transparent')
+                          ? 'transparency-grid'
+                          : ''
+                        : vbg.mode === 'transparent'
+                          ? 'transparency-grid'
+                          : ''
                     }`}
                   />
                   <div className="absolute top-2 left-2 flex flex-wrap gap-1">
-                    {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (
-                      <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#10B981]/25 text-[#6EE7B7] border border-[#10B981]/50 backdrop-blur-sm">
-                        {remoteStats && remoteStats.width > 0
-                          ? `Remota · ${remoteStats.width}×${remoteStats.height}${
-                              remoteStats.fps > 0 ? ` · ${remoteStats.fps}fps` : ''
-                            }${
-                              remoteStats.bitrateMbps > 0
-                                ? ` · ${remoteStats.bitrateMbps.toFixed(1)} Mbps`
-                                : ''
-                            }`
-                          : 'Teléfono remoto · Wi-Fi Pro'}
-                      </span>
-                    )}
-                    {cameraSource === 'remote' &&
-                      remoteCaps &&
-                      (remoteCaps.senderBeauty !== 'off' ||
-                        remoteCaps.senderColorFilter !== 'none') && (
+                    {avatarEnabled ? (
+                      <>
                         <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#D4A853]/25 text-[#F3CF86] border border-[#D4A853]/55 backdrop-blur-sm">
-                          B612 en emisor
+                          AVATAR 2.5D · CÁMARA OCULTA
                         </span>
-                      )}
-                    <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 backdrop-blur-sm">
-                      {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
-                    </span>
-                    {vbg.mode !== 'none' && (
-                      <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#38BDF8] border border-[#38BDF8]/35 backdrop-blur-sm">
-                        {vbg.mode === 'blur'
-                          ? 'Fondo DSLR'
-                          : vbg.mode === 'transparent'
-                            ? 'Sin fondo (Silueta)'
-                            : vbg.mode === 'custom'
-                              ? 'Fondo propio'
-                              : STUDIO_BACKGROUNDS.find((b) => b.id === vbg.presetId)?.name || 'Fondo IA'}
-                      </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9px] font-semibold backdrop-blur-sm border ${
+                            aiStatus.photoAvatarTrackingFace
+                              ? 'bg-[#10B981]/25 text-[#6EE7B7] border-[#10B981]/50'
+                              : 'bg-black/70 text-[#CBD5E1] border-white/20'
+                          }`}
+                        >
+                          {aiStatus.photoAvatarTrackingFace
+                            ? 'Rastreando gestos'
+                            : aiStatus.photoAvatarStatus === 'preparing'
+                              ? 'Preparando IA…'
+                              : 'Modo respiración / voz'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        {cameraSource === 'remote' && remoteCamState?.status === 'connected' && (
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#10B981]/25 text-[#6EE7B7] border border-[#10B981]/50 backdrop-blur-sm">
+                            {remoteStats && remoteStats.width > 0
+                              ? `Remota · ${remoteStats.width}×${remoteStats.height}${
+                                  remoteStats.fps > 0 ? ` · ${remoteStats.fps}fps` : ''
+                                }${
+                                  remoteStats.bitrateMbps > 0
+                                    ? ` · ${remoteStats.bitrateMbps.toFixed(1)} Mbps`
+                                    : ''
+                                }`
+                              : 'Teléfono remoto · Wi-Fi Pro'}
+                          </span>
+                        )}
+                        {cameraSource === 'remote' &&
+                          remoteCaps &&
+                          (remoteCaps.senderBeauty !== 'off' ||
+                            remoteCaps.senderColorFilter !== 'none') && (
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-[#D4A853]/25 text-[#F3CF86] border border-[#D4A853]/55 backdrop-blur-sm">
+                              B612 en emisor
+                            </span>
+                          )}
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#D4A853] border border-[#D4A853]/35 backdrop-blur-sm">
+                          {BEAUTY_PRESETS.find((p) => p.id === beauty.presetId)?.name || 'Personalizado'}
+                        </span>
+                        {vbg.mode !== 'none' && (
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-black/70 text-[#38BDF8] border border-[#38BDF8]/35 backdrop-blur-sm">
+                            {vbg.mode === 'blur'
+                              ? 'Fondo DSLR'
+                              : vbg.mode === 'transparent'
+                                ? 'Sin fondo (Silueta)'
+                                : vbg.mode === 'custom'
+                                  ? 'Fondo propio'
+                                  : STUDIO_BACKGROUNDS.find((b) => b.id === vbg.presetId)?.name || 'Fondo IA'}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
-                  {compareSplit && (
+                  {!avatarEnabled && compareSplit && (
                     <>
                       <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-black/70 text-[#E2E8F0] border border-white/15 pointer-events-none">
                         Original
@@ -784,43 +902,55 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           </div>
         )}
 
-        {/* 3 Studio Tabs */}
-        <div className="grid grid-cols-3 gap-1 bg-[#141821] p-1 rounded-xl border border-white/[0.07]">
+        {/* 4 Studio Tabs */}
+        <div className="grid grid-cols-4 gap-1 bg-[#141821] p-1 rounded-xl border border-white/[0.07]">
           <button
             id="tab-studio-beauty"
             onClick={() => setActiveTab('beauty')}
-            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+            className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition ${
               activeTab === 'beauty'
                 ? 'bg-[#D4A853] text-[#090B0E]'
                 : 'text-[#94A3B8] hover:text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Belleza IA
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>Belleza</span>
           </button>
           <button
             id="tab-studio-background"
             onClick={() => setActiveTab('background')}
-            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+            className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition ${
               activeTab === 'background'
                 ? 'bg-[#38BDF8] text-[#090B0E]'
                 : 'text-[#94A3B8] hover:text-white'
             }`}
           >
-            <ImageIcon className="w-3.5 h-3.5" />
-            Fondos IA
+            <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>Fondos</span>
+          </button>
+          <button
+            id="tab-studio-avatar"
+            onClick={() => setActiveTab('avatar')}
+            className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+              activeTab === 'avatar'
+                ? 'bg-[#A78BFA] text-[#090B0E]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <UserRound className="w-3.5 h-3.5 shrink-0" />
+            <span>Avatar</span>
           </button>
           <button
             id="tab-studio-record"
             onClick={() => setActiveTab('record')}
-            className={`h-7 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition ${
+            className={`h-7 rounded-lg text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition ${
               activeTab === 'record'
                 ? 'bg-[#10B981] text-[#090B0E]'
                 : 'text-[#94A3B8] hover:text-white'
             }`}
           >
-            <Monitor className="w-3.5 h-3.5" />
-            Grabación
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <span>Grabar</span>
           </button>
         </div>
       </div>
@@ -1702,7 +1832,294 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
           </div>
         )}
 
-        {/* TAB 3: RECORDING, MICROPHONE & CAMERA LAYOUT */}
+        {/* TAB 3: PHOTO AVATAR 2.5D (100% OFFLINE + PRIVACY) */}
+        {activeTab === 'avatar' && (
+          <div className="space-y-3.5">
+            {/* Privacy callout & Primary Toggle */}
+            <div className="rounded-xl bg-[#A78BFA]/10 border border-[#A78BFA]/30 p-3 space-y-2.5">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2 min-w-0">
+                  <ScanFace className="w-4 h-4 text-[#C4B5FD] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold text-[#F1F5F9]">
+                      Modo Foto Avatar 2.5D en Vivo
+                    </div>
+                    <p className="text-[9.5px] text-[#CBD5E1] leading-snug mt-0.5">
+                      Tu cámara te rastrea en segundo plano pero{' '}
+                      <span className="text-[#F3CF86] font-semibold">
+                        tu video real nunca sale
+                      </span>{' '}
+                      en pantalla ni en la grabación. Solo se mueve tu foto (100% offline).
+                    </p>
+                  </div>
+                </div>
+                <button
+                  id="btn-avatar-toggle"
+                  type="button"
+                  onClick={() => {
+                    const next = !avatar.enabled;
+                    if (next) setCompareSplit(false);
+                    updatePhotoAvatar({ enabled: next });
+                  }}
+                  className={`h-7 px-2.5 rounded-lg text-[10.5px] font-semibold border transition shrink-0 ${
+                    avatar.enabled
+                      ? 'bg-[#A78BFA] text-[#090B0E] border-[#A78BFA]'
+                      : 'bg-[#181C24] text-[#CBD5E1] border-white/15 hover:border-[#A78BFA]/60'
+                  }`}
+                >
+                  {avatar.enabled ? 'ACTIVO' : 'OFF'}
+                </button>
+              </div>
+
+              {avatar.enabled && !cameraActive && (
+                <button
+                  id="btn-avatar-start-hidden-cam"
+                  type="button"
+                  disabled={cameraLoading}
+                  onClick={onToggleCamera}
+                  className="w-full h-8 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  {cameraLoading
+                    ? 'Iniciando seguimiento...'
+                    : 'Activar cámara oculta para rastrear gestos'}
+                </button>
+              )}
+            </div>
+
+            {/* Photo Upload / Capture / Remove */}
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold text-[#F1F5F9]">
+                  Tu foto de frente
+                </span>
+                {avatar.photoDataUrl && (
+                  <button
+                    id="btn-avatar-remove-photo"
+                    type="button"
+                    onClick={() => {
+                      updatePhotoAvatar({ photoDataUrl: null, enabled: false });
+                      void aiCameraEngine.preparePhotoAvatar(null, avatar.removePhotoBg);
+                    }}
+                    className="text-[10px] text-red-300 hover:text-red-200 font-medium"
+                  >
+                    Quitar
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={avatarPhotoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleAvatarPhotoUpload}
+              />
+
+              <div className="flex items-center gap-2.5">
+                <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#090B0E] border border-white/[0.12] flex items-center justify-center shrink-0">
+                  {avatar.photoDataUrl ? (
+                    <img
+                      src={avatar.photoDataUrl}
+                      alt="Foto avatar"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <UserRound className="w-6 h-6 text-[#64748B]" />
+                  )}
+                </div>
+                <div className="flex-1 flex flex-col gap-1.5 min-w-0">
+                  <button
+                    id="btn-avatar-upload-photo"
+                    type="button"
+                    onClick={() => avatarPhotoInputRef.current?.click()}
+                    className="h-8 px-2.5 rounded-lg bg-[#202632] hover:bg-[#2A3241] border border-white/15 text-[11px] font-semibold text-[#F1F5F9] inline-flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#C4B5FD]" />
+                    {avatar.photoDataUrl ? 'Cambiar foto' : 'Subir foto frontal'}
+                  </button>
+                  <button
+                    id="btn-avatar-capture-photo"
+                    type="button"
+                    disabled={!cameraActive || !cameraVideoEl}
+                    onClick={handleCaptureAvatarFromCamera}
+                    className="h-7 px-2.5 rounded-lg bg-[#141821] hover:bg-[#202632] border border-white/10 text-[10.5px] font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 transition disabled:opacity-40"
+                  >
+                    <Camera className="w-3 h-3 text-[#D4A853]" />
+                    Capturar desde cámara
+                  </button>
+                </div>
+              </div>
+
+              {/* Live AI Status Badges */}
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border ${
+                    aiStatus.photoAvatarStatus === 'ready'
+                      ? 'bg-[#10B981]/15 text-[#6EE7B7] border-[#10B981]/35'
+                      : aiStatus.photoAvatarStatus === 'preparing'
+                        ? 'bg-[#D4A853]/15 text-[#F3CF86] border-[#D4A853]/35'
+                        : aiStatus.photoAvatarStatus === 'error'
+                          ? 'bg-red-500/15 text-red-300 border-red-500/35'
+                          : 'bg-white/5 text-[#94A3B8] border-white/10'
+                  }`}
+                >
+                  {aiStatus.photoAvatarStatus === 'preparing'
+                    ? 'Preparando IA…'
+                    : aiStatus.photoAvatarStatus === 'ready'
+                      ? 'Avatar IA listo'
+                      : aiStatus.photoAvatarStatus === 'error'
+                        ? 'Error al preparar'
+                        : 'Sin foto'}
+                </span>
+                {aiStatus.photoAvatarHasFaceRig && (
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-[#A78BFA]/15 text-[#C4B5FD] border border-[#A78BFA]/35">
+                    Malla facial 478 pts lista
+                  </span>
+                )}
+                {aiStatus.photoAvatarHasCutout && (
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-[#38BDF8]/15 text-[#7DD3FC] border border-[#38BDF8]/35">
+                    Recorte IA listo
+                  </span>
+                )}
+                {avatar.enabled && aiStatus.photoAvatarTrackingFace && (
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-[#10B981]/15 text-[#6EE7B7] border border-[#10B981]/35">
+                    Rastreando tus gestos
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Cutout & Background Mode */}
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10.5px] font-semibold text-[#F1F5F9]">
+                    Recortar fondo de tu foto (IA)
+                  </div>
+                  <div className="text-[9.5px] text-[#94A3B8]">
+                    Separa tu cabeza y hombros con SelfieSegmenter offline
+                  </div>
+                </div>
+                <button
+                  id="btn-avatar-remove-bg"
+                  type="button"
+                  onClick={() => {
+                    const next = !avatar.removePhotoBg;
+                    updatePhotoAvatar({ removePhotoBg: next });
+                    if (avatar.photoDataUrl) {
+                      void aiCameraEngine.preparePhotoAvatar(avatar.photoDataUrl, next);
+                    }
+                  }}
+                  className={`h-6 px-2.5 rounded-md text-[10px] font-semibold border transition ${
+                    avatar.removePhotoBg
+                      ? 'bg-[#38BDF8]/20 text-[#7DD3FC] border-[#38BDF8]/50'
+                      : 'bg-[#141821] text-[#94A3B8] border-white/10'
+                  }`}
+                >
+                  {avatar.removePhotoBg ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  Fondo del Avatar
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'studio', label: 'Estudio' },
+                      { id: 'transparent', label: 'Sin fondo' },
+                      { id: 'virtual-bg', label: 'Fondo IA' },
+                    ] as Array<{ id: PhotoAvatarBgMode; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      id={`btn-avatar-bg-${opt.id}`}
+                      type="button"
+                      onClick={() => updatePhotoAvatar({ bgMode: opt.id })}
+                      className={`h-7 rounded-lg text-[10.5px] font-semibold border transition ${
+                        avatar.bgMode === opt.id
+                          ? 'bg-[#D4A853]/20 text-[#F3CF86] border-[#D4A853]/60'
+                          : 'bg-[#141821] text-[#94A3B8] border-white/10 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Motion & Expression Tuning */}
+            <div className="rounded-xl bg-[#181C24] border border-white/[0.08] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold text-[#F1F5F9]">
+                  Movimiento y Expresión 2.5D
+                </span>
+                <button
+                  id="btn-avatar-recenter"
+                  type="button"
+                  onClick={() => aiCameraEngine.recenterPhotoAvatar()}
+                  className="h-6 px-2 rounded-md bg-[#141821] hover:bg-[#202632] border border-white/10 text-[10px] font-medium text-[#E2E8F0] inline-flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3 text-[#D4A853]" />
+                  Centrar pose
+                </button>
+              </div>
+
+              <SliderRow
+                label="Giro de cabeza 2.5D (máx ±24°)"
+                valueLabel={`${avatar.headMobility}%`}
+                min={0}
+                max={100}
+                value={avatar.headMobility}
+                onChange={(val) => updatePhotoAvatar({ headMobility: val })}
+              />
+              <SliderRow
+                label="Expresividad facial (ojos, cejas, boca)"
+                valueLabel={`${avatar.expressionStrength}%`}
+                min={0}
+                max={100}
+                value={avatar.expressionStrength}
+                onChange={(val) => updatePhotoAvatar({ expressionStrength: val })}
+              />
+              <SliderRow
+                label="Suavidad del movimiento"
+                valueLabel={`${avatar.smoothing}%`}
+                min={0}
+                max={100}
+                value={avatar.smoothing}
+                onChange={(val) => updatePhotoAvatar({ smoothing: val })}
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div>
+                  <div className="text-[10.5px] font-medium text-[#E2E8F0]">
+                    Respiración y parpadeo natural
+                  </div>
+                  <div className="text-[9.5px] text-[#94A3B8]">
+                    Mantiene vida sutil cuando no detecta tu rostro
+                  </div>
+                </div>
+                <button
+                  id="btn-avatar-idle-alive"
+                  type="button"
+                  onClick={() => updatePhotoAvatar({ idleAlive: !avatar.idleAlive })}
+                  className={`h-6 px-2.5 rounded-md text-[10px] font-semibold border transition ${
+                    avatar.idleAlive
+                      ? 'bg-[#10B981]/20 text-[#6EE7B7] border-[#10B981]/50'
+                      : 'bg-[#141821] text-[#94A3B8] border-white/10'
+                  }`}
+                >
+                  {avatar.idleAlive ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: RECORDING, MICROPHONE & CAMERA LAYOUT */}
         {activeTab === 'record' && (
           <div className="space-y-3.5">
             {/* Recording Source Mode */}

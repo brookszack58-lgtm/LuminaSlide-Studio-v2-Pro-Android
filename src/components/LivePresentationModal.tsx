@@ -72,6 +72,7 @@ import {
   type FacecamConfig,
 } from '../utils/cameraBeauty';
 import { aiCameraEngine } from '../services/aiCameraEngine';
+import { mapCanvasRectToFittedStage } from '../utils/performanceUtils';
 import {
   getExternalDisplayStatus,
   getNativeAudienceHubSnapshot,
@@ -408,10 +409,52 @@ const FacecamStageOverlay: React.FC<{
     [config.shape, config.position, config.sizePct]
   );
 
+  const [fittedBox, setFittedBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    const parent = el?.parentElement;
+    if (!parent) return;
+
+    const measure = () => {
+      const pr = parent.getBoundingClientRect();
+      if (pr.width > 4 && pr.height > 4) {
+        const mapped = mapCanvasRectToFittedStage(pr.width, pr.height, rect, CANVAS_WIDTH, CANVAS_HEIGHT);
+        setFittedBox((prev) =>
+          prev &&
+          Math.abs(prev.left - mapped.left) < 0.5 &&
+          Math.abs(prev.top - mapped.top) < 0.5 &&
+          Math.abs(prev.width - mapped.width) < 0.5 &&
+          Math.abs(prev.height - mapped.height) < 0.5
+            ? prev
+            : mapped
+        );
+      }
+    };
+
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(parent);
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, [rect, config.enabled, nativeCameraActive, videoEl]);
+
   // Sync native Android CameraX GPU overlay rect when native camera is driving stage PiP
   useEffect(() => {
     if (!config.enabled || !nativeCameraActive) return;
     if (popoverOpen) {
+      hideNativeCameraRect();
       return;
     }
     const el = containerRef.current;
@@ -420,19 +463,31 @@ const FacecamStageOverlay: React.FC<{
     const pushRect = () => {
       const r = el.getBoundingClientRect();
       if (r.width > 4 && r.height > 4) {
-        const radius =
-          config.shape === 'circle'
-            ? r.width / 2
-            : Math.round(Math.min(r.width, r.height) * 0.12);
-        syncNativeCameraRect({
-          x: r.left,
-          y: r.top,
-          w: r.width,
-          h: r.height,
-          radius,
-          visible: true,
-          drawBorder: true,
-        });
+        if (config.shape === 'circle') {
+          const side = Math.min(r.width, r.height);
+          const x = r.left + (r.width - side) / 2;
+          const y = r.top + (r.height - side) / 2;
+          syncNativeCameraRect({
+            x,
+            y,
+            w: side,
+            h: side,
+            radius: side / 2,
+            visible: true,
+            drawBorder: true,
+          });
+        } else {
+          const radius = Math.round(Math.min(r.width, r.height) * 0.12);
+          syncNativeCameraRect({
+            x: r.left,
+            y: r.top,
+            w: r.width,
+            h: r.height,
+            radius,
+            visible: true,
+            drawBorder: true,
+          });
+        }
       }
     };
 
@@ -440,16 +495,19 @@ const FacecamStageOverlay: React.FC<{
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pushRect) : null;
     ro?.observe(el);
     window.addEventListener('resize', pushRect);
+    window.addEventListener('orientationchange', pushRect);
 
     return () => {
       ro?.disconnect();
       window.removeEventListener('resize', pushRect);
+      window.removeEventListener('orientationchange', pushRect);
       hideNativeCameraRect();
     };
-  }, [config.enabled, config.shape, config.position, config.sizePct, nativeCameraActive, popoverOpen]);
+  }, [config.enabled, config.shape, config.position, config.sizePct, nativeCameraActive, popoverOpen, fittedBox]);
 
   useEffect(() => {
-    if (!config.enabled || nativeCameraActive || popoverOpen || !videoEl) return;
+    const avatarOn = Boolean(config.photoAvatar?.enabled);
+    if (!config.enabled || nativeCameraActive || popoverOpen || (!avatarOn && !videoEl)) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -469,7 +527,11 @@ const FacecamStageOverlay: React.FC<{
       const cfg = configRef.current;
       const w = canvas.width;
       const h = canvas.height;
-      const isTransparent = cfg.virtualBg.mode === 'transparent';
+      const isAvatar = Boolean(cfg.photoAvatar?.enabled);
+      const isTransparent = isAvatar
+        ? cfg.photoAvatar.bgMode === 'transparent' ||
+          (cfg.photoAvatar.bgMode === 'virtual-bg' && cfg.virtualBg.mode === 'transparent')
+        : cfg.virtualBg.mode === 'transparent';
       const rad = cfg.shape === 'circle' ? Math.min(w, h) / 2 : Math.round(Math.min(w, h) * 0.12);
       ctx.clearRect(0, 0, w, h);
 
@@ -484,7 +546,7 @@ const FacecamStageOverlay: React.FC<{
             drawFrameBorder: !isTransparent,
           }
         );
-      } else {
+      } else if (!isAvatar && videoEl) {
         drawBeautifiedCameraFrame(
           ctx,
           videoEl,
@@ -499,23 +561,32 @@ const FacecamStageOverlay: React.FC<{
 
     rafId = window.requestAnimationFrame(render);
     return () => window.cancelAnimationFrame(rafId);
-  }, [config.enabled, config.shape, nativeCameraActive, popoverOpen, videoEl]);
+  }, [config.enabled, config.shape, config.photoAvatar?.enabled, nativeCameraActive, popoverOpen, videoEl]);
 
-  if (!config.enabled || (!nativeCameraActive && !videoEl)) return null;
+  if (!config.enabled || (!nativeCameraActive && !videoEl && !config.photoAvatar?.enabled)) return null;
 
   const canvasW = Math.max(180, Math.min(420, Math.round(rect.w * 1.15)));
   const canvasH = Math.max(180, Math.min(420, Math.round(rect.h * 1.15)));
+
+  const stageBoxStyle = fittedBox
+    ? {
+        left: `${fittedBox.left}px`,
+        top: `${fittedBox.top}px`,
+        width: `${fittedBox.width}px`,
+        height: `${fittedBox.height}px`,
+      }
+    : {
+        left: `${(rect.x / CANVAS_WIDTH) * 100}%`,
+        top: `${(rect.y / CANVAS_HEIGHT) * 100}%`,
+        width: `${(rect.w / CANVAS_WIDTH) * 100}%`,
+        height: `${(rect.h / CANVAS_HEIGHT) * 100}%`,
+      };
 
   return (
     <div
       ref={containerRef}
       className="absolute pointer-events-none z-[25]"
-      style={{
-        left: `${(rect.x / CANVAS_WIDTH) * 100}%`,
-        top: `${(rect.y / CANVAS_HEIGHT) * 100}%`,
-        width: `${(rect.w / CANVAS_WIDTH) * 100}%`,
-        height: `${(rect.h / CANVAS_HEIGHT) * 100}%`,
-      }}
+      style={stageBoxStyle}
     >
       {!nativeCameraActive && (
         <canvas
@@ -1087,8 +1158,43 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     tone: 'info' | 'warn' | 'error';
   } | null>(null);
 
-  // Facecam + Men's Natural Beauty state
-  const [facecamConfig, setFacecamConfig] = useState<FacecamConfig>(DEFAULT_FACECAM_CONFIG);
+  // Facecam + Men's Natural Beauty + 2.5D Photo Avatar state
+  const [facecamConfig, setFacecamConfig] = useState<FacecamConfig>(() => {
+    try {
+      const raw = window.localStorage.getItem('luminaslide_photo_avatar_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<FacecamConfig['photoAvatar']>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...DEFAULT_FACECAM_CONFIG,
+            enabled: Boolean(parsed.enabled && parsed.photoDataUrl),
+            photoAvatar: {
+              ...DEFAULT_FACECAM_CONFIG.photoAvatar,
+              ...parsed,
+            },
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_FACECAM_CONFIG;
+  });
+
+  useEffect(() => {
+    try {
+      const av = facecamConfig.photoAvatar;
+      const toStore = {
+        ...av,
+        photoDataUrl:
+          av.photoDataUrl && av.photoDataUrl.length < 700_000 ? av.photoDataUrl : null,
+      };
+      window.localStorage.setItem('luminaslide_photo_avatar_v1', JSON.stringify(toStore));
+    } catch {
+      // ignore quota/storage errors
+    }
+  }, [facecamConfig.photoAvatar]);
+
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraLoading, setCameraLoading] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -1125,6 +1231,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     cameraSource === 'local' &&
     facecamConfig.cameraEnginePreference === 'native' &&
     facecamConfig.virtualBg.mode === 'none' &&
+    !facecamConfig.photoAvatar.enabled &&
     !facecamConfig.autoFrame &&
     !handGesturesEnabled &&
     !recording;
@@ -1766,11 +1873,45 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     };
   }, [cameraActive, shouldUseNativeCamera, nativeCameraActive, openWebRtcCamera, facecamConfig]);
 
+  const anyOverlayBlockingStage =
+    studioPopoverOpen ||
+    audioPopoverOpen ||
+    audiencePopoverOpen ||
+    handsFreePopoverOpen ||
+    rtmpPopoverOpen ||
+    broadcastPopoverOpen ||
+    Boolean(completedRecording);
+
   // Keep native beauty config synced when studio popover is closed
   useEffect(() => {
-    if (!nativeCameraActive || studioPopoverOpen) return;
+    if (!nativeCameraActive || anyOverlayBlockingStage) return;
     syncNativeBeautyConfig(facecamConfig, false);
-  }, [nativeCameraActive, studioPopoverOpen, facecamConfig]);
+  }, [nativeCameraActive, anyOverlayBlockingStage, facecamConfig]);
+
+  // Defensively hide native CameraX TextureView overlay whenever any popover, modal, or blackout covers the stage
+  useEffect(() => {
+    if (!nativeCameraActive) return;
+    if (
+      completedRecording ||
+      blackout ||
+      audioPopoverOpen ||
+      audiencePopoverOpen ||
+      handsFreePopoverOpen ||
+      rtmpPopoverOpen ||
+      broadcastPopoverOpen
+    ) {
+      hideNativeCameraRect();
+    }
+  }, [
+    nativeCameraActive,
+    completedRecording,
+    blackout,
+    audioPopoverOpen,
+    audiencePopoverOpen,
+    handsFreePopoverOpen,
+    rtmpPopoverOpen,
+    broadcastPopoverOpen,
+  ]);
 
   const finishRecording = useCallback(async () => {
     const handle = activeRecRef.current;
@@ -1779,6 +1920,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     setRecording(false);
     setRecordingPaused(false);
     setAudioLevel(0);
+    setStudioPopoverOpen(false);
+    setAudioPopoverOpen(false);
+    setAudiencePopoverOpen(false);
+    setHandsFreePopoverOpen(false);
+    setRtmpPopoverOpen(false);
+    setBroadcastPopoverOpen(false);
+    hideNativeCameraRect();
     try {
       const result = await handle.stop();
       setCompletedRecording((prev) => {
@@ -1999,16 +2147,24 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     togglePauseRecording,
   };
 
-  // Live recording elapsed timer + real-time audio VU meter polling
+  // Live recording elapsed timer + real-time audio VU meter polling + Avatar lip-sync
   useEffect(() => {
-    if (!recording) return;
+    if (!recording) {
+      aiCameraEngine.setVoiceLevel(0);
+      return;
+    }
     const id = window.setInterval(() => {
       const handle = activeRecRef.current;
       if (!handle) return;
       setRecordingSec(Math.floor(handle.getElapsedMs() / 1000));
-      setAudioLevel(handle.getAudioLevel());
+      const lvl = handle.getAudioLevel();
+      setAudioLevel(lvl);
+      aiCameraEngine.setVoiceLevel(lvl);
     }, 100);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      aiCameraEngine.setVoiceLevel(0);
+    };
   }, [recording]);
 
   // Subscribe to Live Audio Studio state
@@ -3352,7 +3508,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 videoEl={cameraVideoRef.current}
                 config={facecamConfig}
                 nativeCameraActive={nativeCameraActive}
-                popoverOpen={studioPopoverOpen}
+                popoverOpen={anyOverlayBlockingStage}
                 isRemoteHd={cameraSource === 'remote'}
               />
             </>
@@ -3424,7 +3580,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                     videoEl={cameraVideoRef.current}
                     config={facecamConfig}
                     nativeCameraActive={nativeCameraActive}
-                    popoverOpen={studioPopoverOpen}
+                    popoverOpen={anyOverlayBlockingStage}
                     isRemoteHd={cameraSource === 'remote'}
                   />
                 </>
@@ -3691,7 +3847,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
 
       {/* Camera, Recording Mode & Natural Beauty Studio Panel */}
       <CameraBeautyPopover
-        open={studioPopoverOpen}
+        open={studioPopoverOpen && !completedRecording}
         onClose={() => setStudioPopoverOpen(false)}
         recording={recording}
         recordingPaused={recordingPaused}

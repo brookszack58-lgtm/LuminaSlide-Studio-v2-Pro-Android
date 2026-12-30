@@ -9,6 +9,7 @@ import { createDefaultTextLayer } from '../data/demoProject';
 import {
   buildSlideThumbSignature,
   createLruCache,
+  mapCanvasRectToFittedStage,
   resolveCanvasPadding,
   resolveOptimalCanvasDpr,
 } from './performanceUtils';
@@ -110,3 +111,30 @@ test('buildSlideThumbSignature is deterministic and invalidates on visual edits'
   withBackdrop.animatedBackdrop = { id: 'aurora-gold', speed: 1, intensity: 60 };
   assert.notEqual(buildSlideThumbSignature(withBackdrop), baseSig);
 });
+
+test('mapCanvasRectToFittedStage preserves square circle geometry inside letterboxed containers', () => {
+  const circleRect = { x: 1480, y: 660, w: 360, h: 360 };
+
+  // Exact 16:9 containers map linearly with zero offset
+  const exact1080 = mapCanvasRectToFittedStage(1920, 1080, circleRect);
+  assert.deepEqual(exact1080, { left: 1480, top: 660, width: 360, height: 360 });
+
+  const exact720 = mapCanvasRectToFittedStage(1280, 720, circleRect);
+  assert.ok(Math.abs(exact720.width - 240) < 0.001);
+  assert.ok(Math.abs(exact720.height - 240) < 0.001);
+  assert.equal(exact720.width, exact720.height);
+
+  // Taller Presenter Mode left column (600x700) letterboxes vertically: fittedH = 337.5, offsetY = 181.25
+  const taller = mapCanvasRectToFittedStage(600, 700, circleRect);
+  assert.ok(Math.abs(taller.width - taller.height) < 0.001);
+  assert.ok(taller.top > 180);
+  assert.ok(taller.left + taller.width <= 600);
+  assert.ok(taller.top + taller.height <= 700);
+
+  // Ultra-wide container (2400x900) letterboxes horizontally: fittedW = 1600, offsetX = 400
+  const wide = mapCanvasRectToFittedStage(2400, 900, circleRect);
+  assert.ok(Math.abs(wide.width - wide.height) < 0.001);
+  assert.ok(wide.left > 400);
+  assert.ok(wide.left + wide.width <= 2000);
+});
+

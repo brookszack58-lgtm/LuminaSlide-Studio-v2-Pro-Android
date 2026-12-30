@@ -4,7 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -37,6 +39,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var cameraController: NativeCameraOverlayController
     private lateinit var externalStageController: ExternalStageController
+    private var displayManager: DisplayManager? = null
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            cameraController.updateTargetRotation()
+        }
+    }
     private val wifiSignalingServer = LocalWifiSignalingServer()
     private var nativeBridge: LuminaNativeBridge? = null
     @Volatile private var handsFreeKeysEnabled = false
@@ -142,6 +152,9 @@ class MainActivity : AppCompatActivity() {
 
         configureWebView()
         setupBackNavigation()
+
+        displayManager = getSystemService(DisplayManager::class.java)
+        displayManager?.registerDisplayListener(displayListener, null)
 
         webView.loadUrl("https://$ASSET_HOST/index.html")
     }
@@ -438,7 +451,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        cameraController.updateTargetRotation()
+    }
+
     override fun onDestroy() {
+        displayManager?.unregisterDisplayListener(displayListener)
+        displayManager = null
         nativeBridge?.release()
         nativeBridge = null
         cameraController.release()

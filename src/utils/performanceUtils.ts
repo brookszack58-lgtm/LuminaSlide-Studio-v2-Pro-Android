@@ -111,3 +111,38 @@ export function buildSlideThumbSignature(slide: Slide): string {
     layerSig,
   ].join('~');
 }
+
+export interface FittedStageRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Maps a logical 16:9 canvas rect (e.g. facecam overlay) onto the actual object-contain
+ * fitted slide rectangle inside a possibly letterboxed container, preventing circles from
+ * stretching into ovals on tablets, phones, or Presenter Mode split layouts.
+ */
+export function mapCanvasRectToFittedStage(
+  containerW: number,
+  containerH: number,
+  canvasRect: { x: number; y: number; w: number; h: number },
+  canvasW = 1920,
+  canvasH = 1080
+): FittedStageRect {
+  const cw = Number.isFinite(containerW) && containerW > 0 ? containerW : canvasW;
+  const ch = Number.isFinite(containerH) && containerH > 0 ? containerH : canvasH;
+  const scale = Math.min(cw / canvasW, ch / canvasH);
+  const fittedW = canvasW * scale;
+  const fittedH = canvasH * scale;
+  const offsetX = (cw - fittedW) / 2;
+  const offsetY = (ch - fittedH) / 2;
+  return {
+    left: offsetX + canvasRect.x * scale,
+    top: offsetY + canvasRect.y * scale,
+    width: canvasRect.w * scale,
+    height: canvasRect.h * scale,
+  };
+}
+

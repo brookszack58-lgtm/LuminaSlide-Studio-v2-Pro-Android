@@ -5,8 +5,10 @@ import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.util.Size
 import android.view.Gravity
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -39,6 +41,7 @@ class NativeCameraOverlayController(
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
+    private var boundPreview: Preview? = null
     private var cornerRadiusPx: Float = 0f
     private var isStarted: Boolean = false
     private var lastBorderVisible: Boolean = true
@@ -106,6 +109,24 @@ class NativeCameraOverlayController(
 
     private fun effectiveParams(params: BeautyParams): BeautyParams {
         return if (useFrontCamera) params else params.copy(mirror = false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getCurrentDisplayRotation(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display?.rotation ?: Surface.ROTATION_0
+        } else {
+            activity.windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        }
+    }
+
+    fun updateTargetRotation() {
+        activity.runOnUiThread {
+            try {
+                boundPreview?.targetRotation = getCurrentDisplayRotation()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun refreshCameraCapabilities(camera: Camera) {
@@ -189,6 +210,7 @@ class NativeCameraOverlayController(
 
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(selector)
+                    .setTargetRotation(getCurrentDisplayRotation())
 
                 try {
                     val ext = Camera2Interop.Extender(previewBuilder)
@@ -235,6 +257,11 @@ class NativeCameraOverlayController(
                 provider.unbindAll()
                 val camera = provider.bindToLifecycle(activity, cameraSelector, preview)
                 boundCamera = camera
+                boundPreview = preview
+                renderer.setCameraMetadata(
+                    sensorRotationDeg = camera.cameraInfo.sensorRotationDegrees,
+                    frontFacing = useFrontCamera
+                )
                 refreshCameraCapabilities(camera)
                 renderer.updateBeauty(effectiveParams(lastParams))
                 isStarted = true
@@ -242,6 +269,7 @@ class NativeCameraOverlayController(
             } catch (t: Throwable) {
                 isStarted = false
                 boundCamera = null
+                boundPreview = null
                 onResult(false, t.localizedMessage ?: "Error al iniciar CameraX GPU.")
             }
         }, ContextCompat.getMainExecutor(activity))
@@ -342,6 +370,7 @@ class NativeCameraOverlayController(
             } catch (_: Throwable) {
             }
             boundCamera = null
+            boundPreview = null
             isStarted = false
             overlayContainer.visibility = View.GONE
         }

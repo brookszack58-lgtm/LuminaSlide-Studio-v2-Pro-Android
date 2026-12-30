@@ -939,19 +939,25 @@ export async function startLiveStudioRecording(
     rect: FacecamRect,
     drawFrameBorder: boolean
   ) => {
-    if (!state.facecamVideo || state.facecamVideo.readyState < 2) return;
+    const avatarOn = Boolean(state.facecamConfig.photoAvatar?.enabled);
+    if (!avatarOn && (!state.facecamVideo || state.facecamVideo.readyState < 2)) return;
     const processed = aiCameraEngine.processFrame(
       state.facecamVideo,
       state.facecamConfig,
       Boolean(state.isRemoteFacecam)
     );
+    const isTransparentCutout = avatarOn
+      ? state.facecamConfig.photoAvatar.bgMode === 'transparent' ||
+        (state.facecamConfig.photoAvatar.bgMode === 'virtual-bg' &&
+          state.facecamConfig.virtualBg.mode === 'transparent')
+      : state.facecamConfig.virtualBg.mode === 'transparent';
+
     if (processed) {
       drawProcessedFacecamToContext(ctx, processed, rect, {
-        transparentCutout:
-          state.facecamConfig.virtualBg.mode === 'transparent' && drawFrameBorder,
+        transparentCutout: isTransparentCutout && drawFrameBorder,
         drawFrameBorder,
       });
-    } else {
+    } else if (!avatarOn && state.facecamVideo && state.facecamVideo.readyState >= 2) {
       drawBeautifiedCameraFrame(
         ctx,
         state.facecamVideo,
@@ -964,10 +970,19 @@ export async function startLiveStudioRecording(
 
   const paintFrame = () => {
     const state = options.getFrameState();
+    const avatarOn = Boolean(state.facecamConfig.photoAvatar?.enabled);
+    if (avatarOn) {
+      aiCameraEngine.setVoiceLevel(getAudioLevel());
+    }
+    const isCamTransparent = avatarOn
+      ? state.facecamConfig.photoAvatar.bgMode === 'transparent' ||
+        (state.facecamConfig.photoAvatar.bgMode === 'virtual-bg' &&
+          state.facecamConfig.virtualBg.mode === 'transparent')
+      : state.facecamConfig.virtualBg.mode === 'transparent';
     const hasCam = Boolean(
       state.facecamConfig.enabled &&
-        state.facecamVideo &&
-        state.facecamVideo.readyState >= 2
+        ((state.facecamVideo && state.facecamVideo.readyState >= 2) ||
+          (avatarOn && Boolean(state.facecamConfig.photoAvatar.photoDataUrl)))
     );
 
     ctx.save();
@@ -990,8 +1005,7 @@ export async function startLiveStudioRecording(
           renderCameraInto(
             state,
             rects.cameraRect,
-            verticalLayout === 'slide-focus' &&
-              state.facecamConfig.virtualBg.mode !== 'transparent'
+            verticalLayout === 'slide-focus' && !isCamTransparent
           );
         }
         if (rects.dividerY !== null) {
@@ -1004,11 +1018,7 @@ export async function startLiveStudioRecording(
       renderSlideInto(ctx, width, height, state);
       if (hasCam) {
         const rect = computeFacecamRect(width, height, state.facecamConfig);
-        renderCameraInto(
-          state,
-          rect,
-          state.facecamConfig.virtualBg.mode !== 'transparent'
-        );
+        renderCameraInto(state, rect, !isCamTransparent);
       }
     }
     if (state.broadcastState) {

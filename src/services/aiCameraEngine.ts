@@ -15,6 +15,19 @@ import {
 } from '../utils/cameraBeauty';
 import { getStudioBackgroundById } from '../data/studioBackgrounds';
 import { WebGLBeautyRenderer } from '../utils/webglBeauty';
+import { PhotoAvatarRenderer } from '../utils/photoAvatarRenderer';
+import {
+  DEFAULT_AVATAR_NEUTRAL_POSE,
+  DEFAULT_AVATAR_RIG_STATE,
+  computeIdleAvatarMotion,
+  extractAvatarRigFromMediaPipe,
+  extractPhotoFaceAnchors,
+  extractRawNeutralPose,
+  stepAvatarRigState,
+  type AvatarNeutralPose,
+  type AvatarRigState,
+  type PhotoFaceAnchors,
+} from '../utils/photoAvatarMath';
 
 export type AIEngineStatus = 'idle' | 'loading' | 'ready' | 'fallback';
 
@@ -25,6 +38,10 @@ export interface AICameraStatusSnapshot {
   effectiveMode: 'fluid' | 'ultra';
   avgFrameMs: number;
   offlineModelsReady: boolean;
+  photoAvatarStatus: 'idle' | 'preparing' | 'ready' | 'error';
+  photoAvatarHasFaceRig: boolean;
+  photoAvatarHasCutout: boolean;
+  photoAvatarTrackingFace: boolean;
 }
 
 const LOCAL_MEDIAPIPE_WASM_URL = './mediapipe/wasm';
@@ -112,6 +129,7 @@ function fillFeatheredPoly(
  */
 class AICameraStudioEngine {
   private renderer: WebGLBeautyRenderer | null = null;
+  private photoAvatarRenderer: PhotoAvatarRenderer | null = null;
   private localResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
   private cdnResolverPromise: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
   private offlineModelsReady = false;
@@ -123,6 +141,20 @@ class AICameraStudioEngine {
   private segmenter: ImageSegmenter | null = null;
   private segmenterStatus: AIEngineStatus = 'idle';
   private segmenterLoadingPromise: Promise<void> | null = null;
+
+  private photoAvatarStatus: 'idle' | 'preparing' | 'ready' | 'error' = 'idle';
+  private photoAvatarKey = '';
+  private photoAvatarPreparePromise: Promise<void> | null = null;
+  private photoAvatarHasFaceRig = false;
+  private photoAvatarHasCutout = false;
+  private photoAvatarTrackingFace = false;
+  private photoAvatarNeutral: AvatarNeutralPose = { ...DEFAULT_AVATAR_NEUTRAL_POSE };
+  private neutralSamples: AvatarNeutralPose[] = [];
+  private avatarRigTarget: AvatarRigState = { ...DEFAULT_AVATAR_RIG_STATE };
+  private avatarRigCurrent: AvatarRigState = { ...DEFAULT_AVATAR_RIG_STATE };
+  private avatarMissedFrames = 0;
+  private lastAvatarStepAt = 0;
+  private voiceLevel = 0;
 
   private faceMaskCanvas: HTMLCanvasElement;
   private faceMaskCtx: CanvasRenderingContext2D | null;
@@ -165,6 +197,15 @@ class AICameraStudioEngine {
     }
   }
 
+  public setVoiceLevel(level: number) {
+    this.voiceLevel = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+  }
+
+  public recenterPhotoAvatar() {
+    this.neutralSamples = [];
+    this.photoAvatarNeutral = { ...DEFAULT_AVATAR_NEUTRAL_POSE };
+  }
+
   constructor() {
     if (typeof document !== 'undefined') {
       this.faceMaskCanvas = document.createElement('canvas');
@@ -185,6 +226,13 @@ class AICameraStudioEngine {
     return this.renderer;
   }
 
+  private ensurePhotoAvatarRenderer(): PhotoAvatarRenderer {
+    if (!this.photoAvatarRenderer) {
+      this.photoAvatarRenderer = new PhotoAvatarRenderer(640, 480);
+    }
+    return this.photoAvatarRenderer;
+  }
+
   public getStatus(): AICameraStatusSnapshot {
     return {
       webglReady: Boolean(this.renderer?.isSupported()),
@@ -193,6 +241,10 @@ class AICameraStudioEngine {
       effectiveMode: this.effectiveMode,
       avgFrameMs: Math.round(this.avgFrameMs * 10) / 10,
       offlineModelsReady: this.offlineModelsReady,
+      photoAvatarStatus: this.photoAvatarStatus,
+      photoAvatarHasFaceRig: this.photoAvatarHasFaceRig,
+      photoAvatarHasCutout: this.photoAvatarHasCutout,
+      photoAvatarTrackingFace: this.photoAvatarTrackingFace,
     };
   }
 
@@ -256,15 +308,32 @@ class AICameraStudioEngine {
                   minFaceDetectionConfidence: 0.45,
                   minFacePresenceConfidence: 0.45,
                   minTrackingConfidence: 0.45,
+                  outputFaceBlendshapes: true,
+                  outputFacialTransformationMatrixes: true,
                 });
-                if (created) {
-                  if (wasmSource === 'local' && modelUrl.startsWith('./')) {
-                    this.offlineModelsReady = true;
-                  }
-                  break;
-                }
               } catch {
-                // try next delegate / model / resolver
+                // Retry without blendshapes/matrixes before moving to the next delegate
+                try {
+                  created = await FaceLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                      modelAssetPath: modelUrl,
+                      delegate,
+                    },
+                    runningMode: 'VIDEO',
+                    numFaces: 1,
+                    minFaceDetectionConfidence: 0.45,
+                    minFacePresenceConfidence: 0.45,
+                    minTrackingConfidence: 0.45,
+                  });
+                } catch {
+                  created = null;
+                }
+              }
+              if (created) {
+                if (wasmSource === 'local' && modelUrl.startsWith('./')) {
+                  this.offlineModelsReady = true;
+                }
+                break;
               }
             }
             if (created) break;
@@ -553,13 +622,19 @@ class AICameraStudioEngine {
   /**
    * Processes the current webcam frame ONCE (rate-capped by the active performance
    * profile so multiple callers in the same frame reuse the exact same GPU output canvas).
+   * When Photo Avatar 2.5D mode is enabled, real camera video is strictly used ONLY for
+   * hidden landmark/blendshape tracking and is NEVER drawn or returned.
    */
   public processFrame(
-    video: HTMLVideoElement,
+    video: HTMLVideoElement | null,
     config: FacecamConfig,
     isRemoteHd = false
   ): HTMLCanvasElement | null {
-    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    if (config.photoAvatar?.enabled) {
+      return this.processPhotoAvatarFrame(video, config);
+    }
+
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
       return null;
     }
 
@@ -814,6 +889,317 @@ class AICameraStudioEngine {
         // ignore
       }
     }
+  }
+
+  /**
+   * Runs bundled offline MediaPipe FaceLandmarker in IMAGE mode on a still portrait photo
+   * so the 2.5D avatar mesh, eyelids, eyebrows, and mouth cavity align to the user's photo.
+   */
+  public async detectStillPhotoFaceLandmarks(
+    img: HTMLImageElement
+  ): Promise<NormalizedLandmark2D[] | null> {
+    if (typeof document === 'undefined' || !img || img.naturalWidth <= 0) return null;
+    let landmarker: FaceLandmarker | null = null;
+    try {
+      for (const wasmSource of ['local', 'cdn'] as const) {
+        let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+        try {
+          vision = await this.getVisionResolver(wasmSource);
+        } catch {
+          continue;
+        }
+        const modelUrl =
+          wasmSource === 'local'
+            ? FACE_LANDMARKER_MODELS[0]
+            : FACE_LANDMARKER_MODELS[FACE_LANDMARKER_MODELS.length - 1];
+        try {
+          landmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: modelUrl,
+              delegate: 'CPU',
+            },
+            runningMode: 'IMAGE',
+            numFaces: 1,
+            minFaceDetectionConfidence: 0.35,
+            minFacePresenceConfidence: 0.35,
+          });
+          if (landmarker) break;
+        } catch {
+          landmarker = null;
+        }
+      }
+      if (!landmarker) return null;
+
+      const maxDim = 768;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(2, Math.round(img.naturalWidth * scale));
+      const h = Math.max(2, Math.round(img.naturalHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const result = landmarker.detect(canvas);
+      const raw = result.faceLandmarks?.[0];
+      if (!raw || raw.length < 400) return null;
+      return raw.map((p) => ({ x: p.x, y: p.y }));
+    } catch {
+      return null;
+    } finally {
+      try {
+        landmarker?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img.naturalWidth > 0 ? img : null);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  }
+
+  public async preparePhotoAvatar(
+    photoDataUrl: string | null,
+    removePhotoBg: boolean
+  ): Promise<void> {
+    const renderer = this.ensurePhotoAvatarRenderer();
+    if (!photoDataUrl) {
+      this.photoAvatarKey = '';
+      this.photoAvatarStatus = 'idle';
+      this.photoAvatarHasFaceRig = false;
+      this.photoAvatarHasCutout = false;
+      this.photoAvatarTrackingFace = false;
+      renderer.clearPhoto();
+      this.emitStatus();
+      return;
+    }
+
+    const key = `${photoDataUrl.length}:${photoDataUrl.slice(0, 64)}:${removePhotoBg ? 1 : 0}`;
+    if (key === this.photoAvatarKey && (this.photoAvatarStatus === 'ready' || this.photoAvatarPreparePromise)) {
+      return;
+    }
+    this.photoAvatarKey = key;
+    this.photoAvatarStatus = 'preparing';
+    this.photoAvatarHasFaceRig = false;
+    this.photoAvatarHasCutout = false;
+    this.emitStatus();
+
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const img = await this.loadHtmlImage(photoDataUrl);
+        if (!img || this.photoAvatarKey !== key) {
+          if (this.photoAvatarKey === key) {
+            this.photoAvatarStatus = 'error';
+            this.emitStatus();
+          }
+          return;
+        }
+
+        const landmarks = await this.detectStillPhotoFaceLandmarks(img);
+        if (this.photoAvatarKey !== key) return;
+        const anchors: PhotoFaceAnchors = extractPhotoFaceAnchors(landmarks);
+
+        let finalImg: HTMLImageElement = img;
+        let hasCutout = false;
+        if (removePhotoBg) {
+          const cutoutUrl = await this.segmentStillImageToCutout(img);
+          if (this.photoAvatarKey !== key) return;
+          if (cutoutUrl) {
+            const cutoutImg = await this.loadHtmlImage(cutoutUrl);
+            if (this.photoAvatarKey !== key) return;
+            if (cutoutImg) {
+              finalImg = cutoutImg;
+              hasCutout = true;
+            }
+          }
+        }
+
+        renderer.setPhoto(finalImg, anchors, hasCutout);
+        this.photoAvatarHasFaceRig = anchors.detected;
+        this.photoAvatarHasCutout = hasCutout;
+        this.photoAvatarStatus = 'ready';
+        this.recenterPhotoAvatar();
+        this.emitStatus();
+      } catch {
+        if (this.photoAvatarKey === key) {
+          this.photoAvatarStatus = 'error';
+          this.emitStatus();
+        }
+      } finally {
+        if (this.photoAvatarPreparePromise === task) {
+          this.photoAvatarPreparePromise = null;
+        }
+      }
+    })();
+
+    this.photoAvatarPreparePromise = task;
+    await task;
+  }
+
+  private processPhotoAvatarFrame(
+    video: HTMLVideoElement | null,
+    config: FacecamConfig
+  ): HTMLCanvasElement {
+    const renderer = this.ensurePhotoAvatarRenderer();
+    const av = config.photoAvatar;
+
+    if (!av.photoDataUrl) {
+      if (this.photoAvatarKey !== '') {
+        void this.preparePhotoAvatar(null, av.removePhotoBg);
+      }
+      return renderer.renderPlaceholder('Sube tu foto en Avatar');
+    }
+
+    const desiredKey = `${av.photoDataUrl.length}:${av.photoDataUrl.slice(0, 64)}:${av.removePhotoBg ? 1 : 0}`;
+    if (desiredKey !== this.photoAvatarKey) {
+      void this.preparePhotoAvatar(av.photoDataUrl, av.removePhotoBg);
+    }
+
+    if (!renderer.hasPhoto()) {
+      const msg =
+        this.photoAvatarStatus === 'error'
+          ? 'No se pudo cargar la foto'
+          : 'Preparando Avatar IA…';
+      return renderer.renderPlaceholder(msg);
+    }
+
+    const now = performance.now();
+    const dtSec = this.lastAvatarStepAt > 0 ? Math.min(0.1, (now - this.lastAvatarStepAt) / 1000) : 1 / 30;
+    this.lastAvatarStepAt = now;
+
+    // Lazy-load ONLY FaceLandmarker (never run SelfieSegmenter on live video in Avatar mode)
+    if (video) {
+      this.ensureFaceLandmarkerLoaded();
+    }
+
+    const minFaceInterval = this.batterySaver ? 90 : 48;
+    if (
+      video &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0 &&
+      this.faceLandmarker &&
+      now - this.lastFaceDetectAt >= minFaceInterval
+    ) {
+      this.lastFaceDetectAt = now;
+      const tsMs = Math.max(this.lastFrameTimestamp + 1, Math.round(now));
+      this.lastFrameTimestamp = tsMs;
+      try {
+        const result = this.faceLandmarker.detectForVideo(video, tsMs);
+        const rawPts = result.faceLandmarks?.[0];
+        if (rawPts && rawPts.length >= 400) {
+          this.avatarMissedFrames = 0;
+          if (!this.photoAvatarTrackingFace) {
+            this.photoAvatarTrackingFace = true;
+            this.emitStatus();
+          }
+
+          // Auto-calibrate neutral resting pose across the first 10 valid frames
+          if (this.neutralSamples.length < 10) {
+            const rawPose = extractRawNeutralPose(rawPts);
+            if (rawPose) {
+              this.neutralSamples.push(rawPose);
+              const n = this.neutralSamples.length;
+              this.photoAvatarNeutral = {
+                yaw: this.neutralSamples.reduce((s, p) => s + p.yaw, 0) / n,
+                pitch: this.neutralSamples.reduce((s, p) => s + p.pitch, 0) / n,
+                roll: this.neutralSamples.reduce((s, p) => s + p.roll, 0) / n,
+                tx: this.neutralSamples.reduce((s, p) => s + p.tx, 0) / n,
+                ty: this.neutralSamples.reduce((s, p) => s + p.ty, 0) / n,
+              };
+            }
+          }
+
+          const blendshapes = result.faceBlendshapes?.[0]?.categories ?? null;
+          this.avatarRigTarget = extractAvatarRigFromMediaPipe({
+            landmarks: rawPts,
+            blendshapes,
+            mirror: config.mirror,
+            voiceLevel: this.voiceLevel,
+            neutral: this.photoAvatarNeutral,
+            headMobility: av.headMobility,
+            expressionStrength: av.expressionStrength,
+          });
+        } else {
+          this.avatarMissedFrames++;
+          if (this.avatarMissedFrames >= 8 && this.photoAvatarTrackingFace) {
+            this.photoAvatarTrackingFace = false;
+            this.emitStatus();
+          }
+          if (this.avatarMissedFrames >= 8) {
+            this.avatarRigTarget = {
+              ...DEFAULT_AVATAR_RIG_STATE,
+              jawOpen: Math.max(0, Math.min(1, this.voiceLevel * 0.85)),
+            };
+          }
+        }
+      } catch {
+        // preserve previous target on transient MediaPipe error
+      }
+    } else if (!video || video.readyState < 2) {
+      if (this.photoAvatarTrackingFace) {
+        this.photoAvatarTrackingFace = false;
+        this.emitStatus();
+      }
+      this.avatarRigTarget = {
+        ...DEFAULT_AVATAR_RIG_STATE,
+        jawOpen: Math.max(0, Math.min(1, this.voiceLevel * 0.85)),
+      };
+    } else {
+      // Keep microphone lip-sync ultra responsive between face-detect intervals
+      this.avatarRigTarget = {
+        ...this.avatarRigTarget,
+        jawOpen: Math.max(this.avatarRigTarget.jawOpen, Math.min(1, this.voiceLevel * 0.85)),
+      };
+    }
+
+    const idle = computeIdleAvatarMotion(now / 1000, this.photoAvatarTrackingFace, av.idleAlive);
+    const targetWithIdle: AvatarRigState = {
+      ...this.avatarRigTarget,
+      yaw: this.avatarRigTarget.yaw + (this.photoAvatarTrackingFace ? 0 : idle.swayYaw),
+      pitch: this.avatarRigTarget.pitch + (this.photoAvatarTrackingFace ? 0 : idle.swayPitch),
+      blinkLeft: Math.max(this.avatarRigTarget.blinkLeft, idle.microBlink),
+      blinkRight: Math.max(this.avatarRigTarget.blinkRight, idle.microBlink),
+      jawOpen: Math.max(this.avatarRigTarget.jawOpen, Math.min(1, this.voiceLevel * 0.85)),
+    };
+
+    this.avatarRigCurrent = stepAvatarRigState(
+      this.avatarRigCurrent,
+      targetWithIdle,
+      av.smoothing / 100,
+      dtSec
+    );
+
+    let bgImage: HTMLImageElement | null = null;
+    if (av.bgMode === 'virtual-bg') {
+      if (config.virtualBg.mode === 'preset') {
+        const preset = getStudioBackgroundById(config.virtualBg.presetId);
+        bgImage = this.getOrLoadBgImage(preset.src);
+      } else if (config.virtualBg.mode === 'custom' && config.virtualBg.customImageUrl) {
+        bgImage = this.getOrLoadBgImage(config.virtualBg.customImageUrl);
+      }
+    }
+
+    renderer.render({
+      rig: this.avatarRigCurrent,
+      breath: idle.breath,
+      bgMode: av.bgMode,
+      bgImage,
+      bgBlur: config.virtualBg.bgBlur,
+      virtualBgMode: config.virtualBg.mode,
+      beauty: config.beauty,
+    });
+
+    return renderer.canvas;
   }
 }
 

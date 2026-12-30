@@ -157,6 +157,36 @@ export interface CameraBeautySettings {
   filterIntensity: number;
 }
 
+export type PhotoAvatarBgMode = 'studio' | 'transparent' | 'virtual-bg';
+
+export interface PhotoAvatarConfig {
+  enabled: boolean;
+  photoDataUrl: string | null;
+  /** Automatically segment head & shoulders from the uploaded photo using offline SelfieSegmenter */
+  removePhotoBg: boolean;
+  /** Background behind the segmented 2.5D photo avatar */
+  bgMode: PhotoAvatarBgMode;
+  /** 0..100 head turn/tilt mobility (soft-clamped to ±24° yaw, ±16° pitch, ±18° roll) */
+  headMobility: number;
+  /** 0..100 facial expression sensitivity (blink, eyebrows, smile, jaw/lip sync) */
+  expressionStrength: number;
+  /** 0..100 temporal damping smoothness */
+  smoothing: number;
+  /** Subtle breathing & periodic micro-blinks when still or between face frames */
+  idleAlive: boolean;
+}
+
+export const DEFAULT_PHOTO_AVATAR: PhotoAvatarConfig = {
+  enabled: false,
+  photoDataUrl: null,
+  removePhotoBg: true,
+  bgMode: 'studio',
+  headMobility: 75,
+  expressionStrength: 75,
+  smoothing: 65,
+  idleAlive: true,
+};
+
 export interface FacecamConfig {
   enabled: boolean;
   shape: FacecamShape;
@@ -170,6 +200,7 @@ export interface FacecamConfig {
   cameraEnginePreference: CameraEnginePreference;
   beauty: CameraBeautySettings;
   virtualBg: VirtualBgConfig;
+  photoAvatar: PhotoAvatarConfig;
 }
 
 export const BEAUTY_PRESETS: Array<{
@@ -349,6 +380,7 @@ export const DEFAULT_FACECAM_CONFIG: FacecamConfig = {
     ...BEAUTY_PRESETS[0].settings,
   },
   virtualBg: { ...DEFAULT_VIRTUAL_BG },
+  photoAvatar: { ...DEFAULT_PHOTO_AVATAR },
 };
 
 export interface AutoFrameState {

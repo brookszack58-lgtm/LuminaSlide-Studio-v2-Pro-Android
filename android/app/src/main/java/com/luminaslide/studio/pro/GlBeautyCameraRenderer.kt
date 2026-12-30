@@ -9,6 +9,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
@@ -21,7 +22,6 @@ import java.nio.FloatBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 
 class GlBeautyCameraRenderer(
     private val textureView: TextureView,
@@ -49,7 +49,17 @@ class GlBeautyCameraRenderer(
     private var cameraH = 720
     private var frameAvailable = false
 
+    @Volatile private var sensorRotationDegrees: Int = 270
+    @Volatile private var isFrontFacing: Boolean = true
+    @Volatile private var rotationDegrees: Int = 0
+    @Volatile private var hasCameraTransform: Boolean = true
+    @Volatile private var hasTransformationInfo: Boolean = false
+
     private val texMatrix = FloatArray(16)
+    private val invCamTransform = FloatArray(16)
+    private val desiredTransform = FloatArray(16)
+    private val additionalTransform = FloatArray(16)
+    private val finalTexMatrix = FloatArray(16)
     private val paramsRef = AtomicReference(BeautyParams())
     private val locs = HashMap<String, Int>()
 
@@ -76,6 +86,12 @@ class GlBeautyCameraRenderer(
 
     fun updateBeauty(params: BeautyParams) {
         paramsRef.set(params)
+        glHandler?.post { drawFrame(force = true) }
+    }
+
+    fun setCameraMetadata(sensorRotationDeg: Int, frontFacing: Boolean) {
+        sensorRotationDegrees = ((sensorRotationDeg % 360) + 360) % 360
+        isFrontFacing = frontFacing
         glHandler?.post { drawFrame(force = true) }
     }
 
@@ -132,6 +148,12 @@ class GlBeautyCameraRenderer(
         cameraW = res.width.coerceAtLeast(1)
         cameraH = res.height.coerceAtLeast(1)
         startThread()
+        request.setTransformationInfoListener(glExecutor) { info ->
+            rotationDegrees = ((info.rotationDegrees % 360) + 360) % 360
+            hasCameraTransform = info.hasCameraTransform()
+            hasTransformationInfo = true
+            glHandler?.post { drawFrame(force = true) }
+        }
         val handler = glHandler ?: run {
             request.willNotProvideSurface()
             return
@@ -227,7 +249,7 @@ class GlBeautyCameraRenderer(
         GLES20.glUseProgram(program)
 
         val names = listOf(
-            "aPos", "aUv", "uTexMatrix", "uCropScale", "uMirror",
+            "aPos", "aUv", "uTexMatrix", "uCropScale",
             "uVideo", "uTexel", "uQuality", "uCompareSplit",
             "uSmoothness", "uBlemish", "uUnderEye", "uStudioGlow",
             "uMatte", "uEyeBrighten", "uTextureKeep",
@@ -288,6 +310,23 @@ class GlBeautyCameraRenderer(
         cameraSurfaceTexture = st
     }
 
+    private fun preRotateAroundCenter(m: FloatArray, degrees: Float) {
+        Matrix.translateM(m, 0, 0.5f, 0.5f, 0f)
+        Matrix.rotateM(m, 0, degrees, 0f, 0f, 1f)
+        Matrix.translateM(m, 0, -0.5f, -0.5f, 0f)
+    }
+
+    private fun preVerticalFlipAroundCenter(m: FloatArray) {
+        Matrix.translateM(m, 0, 0f, 0.5f, 0f)
+        Matrix.scaleM(m, 0, 1f, -1f, 1f)
+        Matrix.translateM(m, 0, 0f, -0.5f, 0f)
+    }
+
+    private fun preHorizontalFlipAroundCenter(m: FloatArray) {
+        Matrix.translateM(m, 0, 1f, 0f, 0f)
+        Matrix.scaleM(m, 0, -1f, 1f, 1f)
+    }
+
     private fun drawFrame(force: Boolean) {
         if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE || program == 0) {
             return
@@ -311,11 +350,33 @@ class GlBeautyCameraRenderer(
         }
 
         val p = paramsRef.get()
+        val targetRot = if (hasTransformationInfo) rotationDegrees else sensorRotationDegrees
 
-        // Compute cover-crop scale in upright view UV space accounting for 90/270 rotation
-        val rotated = abs(texMatrix[0]) < 0.5f && abs(texMatrix[1]) > 0.5f
-        val effCamW = if (rotated) cameraH.toFloat() else cameraW.toFloat()
-        val effCamH = if (rotated) cameraW.toFloat() else cameraH.toFloat()
+        // Compute CameraX SurfaceOutputImpl-compatible upright UV transform matrix
+        Matrix.setIdentityM(invCamTransform, 0)
+        preVerticalFlipAroundCenter(invCamTransform)
+        if (hasCameraTransform) {
+            preRotateAroundCenter(invCamTransform, sensorRotationDegrees.toFloat())
+            if (isFrontFacing) {
+                preHorizontalFlipAroundCenter(invCamTransform)
+            }
+        }
+        Matrix.invertM(invCamTransform, 0, invCamTransform, 0)
+
+        Matrix.setIdentityM(desiredTransform, 0)
+        preVerticalFlipAroundCenter(desiredTransform)
+        preRotateAroundCenter(desiredTransform, targetRot.toFloat())
+        if (p.mirror) {
+            preHorizontalFlipAroundCenter(desiredTransform)
+        }
+
+        Matrix.multiplyMM(additionalTransform, 0, invCamTransform, 0, desiredTransform, 0)
+        Matrix.multiplyMM(finalTexMatrix, 0, texMatrix, 0, additionalTransform, 0)
+
+        // Compute cover-crop scale in upright view UV space using CameraX target rotation
+        val rotated90or270 = (targetRot % 180) != 0
+        val effCamW = if (rotated90or270) cameraH.toFloat() else cameraW.toFloat()
+        val effCamH = if (rotated90or270) cameraW.toFloat() else cameraH.toFloat()
         val camRatio = (effCamW / effCamH.coerceAtLeast(1f)).coerceAtLeast(0.1f)
         val viewRatio = (viewW.toFloat() / viewH.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.1f)
 
@@ -345,13 +406,12 @@ class GlBeautyCameraRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
 
-        GLES20.glUniformMatrix4fv(locs["uTexMatrix"] ?: -1, 1, false, texMatrix, 0)
+        GLES20.glUniformMatrix4fv(locs["uTexMatrix"] ?: -1, 1, false, finalTexMatrix, 0)
         GLES20.glUniform2f(locs["uCropScale"] ?: -1, cropX, cropY)
-        GLES20.glUniform1f(locs["uMirror"] ?: -1, if (p.mirror) 1f else 0f)
         GLES20.glUniform2f(
             locs["uTexel"] ?: -1,
-            1f / effCamW.coerceAtLeast(240f),
-            1f / effCamH.coerceAtLeast(240f)
+            1f / cameraW.toFloat().coerceAtLeast(240f),
+            1f / cameraH.toFloat().coerceAtLeast(240f)
         )
         GLES20.glUniform1f(locs["uQuality"] ?: -1, if (p.fluidQuality) 0f else 1f)
         GLES20.glUniform1f(locs["uCompareSplit"] ?: -1, if (p.compareSplit) 1f else 0f)
@@ -428,7 +488,6 @@ attribute vec2 aPos;
 attribute vec2 aUv;
 uniform mat4 uTexMatrix;
 uniform vec2 uCropScale;
-uniform float uMirror;
 varying vec2 vTexUv;
 varying vec2 vScreenUv;
 void main() {
@@ -436,9 +495,6 @@ void main() {
   vScreenUv = vec2(aPos.x * 0.5 + 0.5, aPos.y * 0.5 + 0.5);
   vec2 centered = aUv - vec2(0.5);
   centered *= uCropScale;
-  if (uMirror > 0.5) {
-    centered.x = -centered.x;
-  }
   vec2 baseUv = centered + vec2(0.5);
   vTexUv = (uTexMatrix * vec4(baseUv, 0.0, 1.0)).xy;
 }
