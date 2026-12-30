@@ -228,11 +228,17 @@ export async function renderFullSlideToCanvas(
     backdropTimeSec?: number;
   }
 ): Promise<HTMLCanvasElement> {
+  const renderScale = scale > 1 ? Math.min(2, scale) : 1;
   const plate = preRenderedPlate || (await renderBackgroundPlateCanvas(slide));
   const full = document.createElement('canvas');
-  full.width = CANVAS_WIDTH;
-  full.height = CANVAS_HEIGHT;
+  full.width = Math.round(CANVAS_WIDTH * renderScale);
+  full.height = Math.round(CANVAS_HEIGHT * renderScale);
   const ctx = full.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (renderScale !== 1) {
+    ctx.scale(renderScale, renderScale);
+  }
 
   if (
     options?.backdropTimeSec !== undefined &&
@@ -330,7 +336,7 @@ export async function renderFullSlideToCanvas(
     }
   }
 
-  if (scale !== 1) {
+  if (scale < 1) {
     const scaled = document.createElement('canvas');
     scaled.width = Math.round(CANVAS_WIDTH * scale);
     scaled.height = Math.round(CANVAS_HEIGHT * scale);

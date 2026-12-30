@@ -21,7 +21,15 @@ import {
   exportToHandoutPdf,
   exportToPdf,
 } from '../services/exporters';
-import { exportAutomatedVideoShowcase, type RecordingAspect } from '../services/videoRecorder';
+import {
+  DEFAULT_RECORDING_RESOLUTION,
+  RECORDING_RESOLUTION_OPTIONS,
+  exportAutomatedVideoShowcase,
+  resolveRecordingDimensions,
+  resolveRecordingResolutionSpec,
+  type RecordingAspect,
+  type RecordingResolution,
+} from '../services/videoRecorder';
 import { exportNarratedPresentationVideo } from '../services/narratedVideoCompiler';
 import { computeNarratedTimeline } from '../services/voiceoverStore';
 import { exportProjectFile } from '../services/storage';
@@ -48,8 +56,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [pct, setPct] = useState(0);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [narratedAspect, setNarratedAspect] = useState<RecordingAspect>('16:9');
+  const [videoResolution, setVideoResolution] = useState<RecordingResolution>(
+    DEFAULT_RECORDING_RESOLUTION
+  );
   const [silentSlideSec, setSilentSlideSec] = useState(4);
   const narratedTimeline = computeNarratedTimeline(project.slides, silentSlideSec);
+  const resSpec = resolveRecordingResolutionSpec(videoResolution);
+  const showcaseDims = resolveRecordingDimensions('16:9', videoResolution);
+  const narratedDims = resolveRecordingDimensions(narratedAspect, videoResolution);
 
   const runExport = async (action: () => Promise<string>) => {
     setBusy(true);
@@ -176,16 +190,57 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <Download className="w-4 h-4 text-[#94A3B8] shrink-0" />
           </button>
 
-          {/* Automated HD Showcase Video (.webm) */}
+          {/* Shared Video Resolution Selector (480p -> 4K) */}
+          <div className="p-3 rounded-xl bg-[#181C24] border border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-[#F1F5F9]">
+                Resolución de video (480p → 4K)
+              </span>
+              <span className="text-[10px] font-mono text-[#D4A853]">
+                {resSpec.label} · {showcaseDims.width}×{showcaseDims.height}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1 bg-[#090B0E] p-1 rounded-lg border border-white/[0.06]">
+              {RECORDING_RESOLUTION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  id={`btn-export-res-${opt.id}`}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setVideoResolution(opt.id)}
+                  className={`h-7 rounded-md text-[10.5px] font-semibold font-mono transition disabled:opacity-50 ${
+                    videoResolution === opt.id
+                      ? opt.id === '2160p' || opt.id === '1440p'
+                        ? 'bg-[#D4A853]/25 text-[#F3CF86] border border-[#D4A853]/60'
+                        : 'bg-[#10B981]/25 text-[#6EE7B7] border border-[#10B981]/55'
+                      : 'text-[#94A3B8] hover:text-white border border-transparent'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
+            {videoResolution === '2160p' && (
+              <p className="text-[10px] text-amber-300/90 leading-snug">
+                4K Ultra HD exige más GPU/RAM en dispositivos móviles; si notas lentitud prueba 2K o 1080p.
+              </p>
+            )}
+          </div>
+
+          {/* Automated Showcase Video */}
           <button
             id="btn-export-video"
             disabled={busy}
             onClick={() =>
               runExport(() =>
-                exportAutomatedVideoShowcase(project, (lbl, p) => {
-                  setStatusLabel(lbl);
-                  setPct(p);
-                })
+                exportAutomatedVideoShowcase(
+                  project,
+                  (lbl, p) => {
+                    setStatusLabel(lbl);
+                    setPct(p);
+                  },
+                  videoResolution
+                )
               )
             }
             className="studio-btn w-full p-3 rounded-xl bg-[#181C24] hover:bg-[#202632] border border-white/[0.08] text-left flex items-center gap-3.5 disabled:opacity-50"
@@ -195,10 +250,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-[13px] font-medium text-[#F1F5F9]">
-                Video Showcase HD (.webm)
+                Video Showcase {resSpec.shortLabel} (.mp4 / .webm)
               </div>
               <div className="text-[11px] text-[#94A3B8]">
-                Recorrido automático 720p con fundidos suaves y efecto Ken Burns
+                Recorrido automático {showcaseDims.width}×{showcaseDims.height} con fundidos y Ken Burns
               </div>
             </div>
             <Download className="w-4 h-4 text-[#94A3B8] shrink-0" />
@@ -215,7 +270,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   Video Narrado Automático (Voz por lámina)
                 </div>
                 <div className="text-[10.5px] text-[#94A3B8]">
-                  {narratedTimeline.narratedCount}/{project.slides.length} láminas con voz · Duración est.:{' '}
+                  {narratedTimeline.narratedCount}/{project.slides.length} láminas con voz · {narratedDims.width}×{narratedDims.height} · Dur.:{' '}
                   <span className="font-mono text-[#6EE7B7]">
                     {formatDuration(Math.max(1, Math.round(narratedTimeline.totalDurationSec)))}
                   </span>
@@ -267,6 +322,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 runExport(() =>
                   exportNarratedPresentationVideo(project, {
                     aspect: narratedAspect,
+                    resolution: videoResolution,
                     silentSlideSec,
                     onProgress: (lbl, p) => {
                       setStatusLabel(lbl);
@@ -278,7 +334,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               className="studio-btn w-full h-8 rounded-lg bg-[#10B981] hover:bg-[#14CC8E] text-[#051812] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Film className="w-3.5 h-3.5" />
-              Generar Video Narrado HD ({narratedAspect})
+              Generar Video Narrado {resSpec.shortLabel} ({narratedAspect})
             </button>
           </div>
 

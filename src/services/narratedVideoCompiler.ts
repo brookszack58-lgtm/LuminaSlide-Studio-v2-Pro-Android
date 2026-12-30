@@ -1,13 +1,19 @@
 import {
+  CANVAS_WIDTH,
   type ProjectData,
   type TransitionType,
 } from '../types/studio';
 import { renderFullSlideToCanvas } from './exporters';
 import {
+  DEFAULT_RECORDING_RESOLUTION,
+  createSafeMediaRecorder,
   drawTransitionFrame,
   pickSupportedMime,
+  resolveRecordingBitrate,
   resolveRecordingDimensions,
+  resolveRecordingResolutionSpec,
   type RecordingAspect,
+  type RecordingResolution,
 } from './videoRecorder';
 import {
   computeNarratedTimeline,
@@ -28,13 +34,14 @@ function sanitizeBase(name: string): string {
 
 export interface ExportNarratedVideoOptions {
   aspect?: RecordingAspect;
+  resolution?: RecordingResolution;
   silentSlideSec?: number;
   paddingSec?: number;
   onProgress?: (label: string, pct: number) => void;
 }
 
 /**
- * Compiles the entire deck into a single narrated HD video (MP4 H.264/AAC preferred,
+ * Compiles the entire deck into a single narrated video (480p up to 4K, MP4 H.264/AAC preferred,
  * WebM fallback) synchronized automatically to each slide's recorded voiceover duration.
  */
 export async function exportNarratedPresentationVideo(
@@ -49,7 +56,10 @@ export async function exportNarratedPresentationVideo(
   }
 
   const aspect: RecordingAspect = options.aspect ?? '16:9';
-  const { width, height } = resolveRecordingDimensions(aspect);
+  const resolution: RecordingResolution = options.resolution ?? DEFAULT_RECORDING_RESOLUTION;
+  const spec = resolveRecordingResolutionSpec(resolution);
+  const { width, height } = resolveRecordingDimensions(aspect, resolution);
+  const renderScale = Math.min(2, Math.max(1, Math.max(width, height) / CANVAS_WIDTH));
   const timeline = computeNarratedTimeline(
     project.slides,
     options.silentSlideSec ?? 4,
@@ -58,10 +68,10 @@ export async function exportNarratedPresentationVideo(
   const onProgress = options.onProgress;
 
   // 1) Pre-render slide canvases
-  onProgress?.('Renderizando láminas en alta resolución...', 6);
+  onProgress?.(`Renderizando láminas en ${spec.label}...`, 6);
   const renderedSlides: HTMLCanvasElement[] = [];
   for (let i = 0; i < project.slides.length; i++) {
-    const c = await renderFullSlideToCanvas(project.slides[i]);
+    const c = await renderFullSlideToCanvas(project.slides[i], undefined, renderScale);
     renderedSlides.push(c);
     onProgress?.(
       `Preparando lámina ${i + 1} de ${project.slides.length}...`,
@@ -125,6 +135,8 @@ export async function exportNarratedPresentationVideo(
     audioCtx?.close().catch(() => {});
     throw new Error('No se pudo inicializar el lienzo de video narrado.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   const drawSlideLetterboxed = (
     target: HTMLCanvasElement,
@@ -132,6 +144,8 @@ export async function exportNarratedPresentationVideo(
   ) => {
     const tctx = target.getContext('2d');
     if (!tctx) return;
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
     tctx.fillStyle = '#07090D';
     tctx.fillRect(0, 0, target.width, target.height);
     const scale = Math.min(target.width / slideCanvas.width, target.height / slideCanvas.height);
@@ -166,16 +180,12 @@ export async function exportNarratedPresentationVideo(
 
   const hasAudioTrack = stream.getAudioTracks().length > 0;
   const preferredMime = pickSupportedMime(hasAudioTrack, true);
-  let recorder: MediaRecorder;
-  try {
-    recorder = new MediaRecorder(stream, {
-      mimeType: preferredMime || undefined,
-      videoBitsPerSecond: 6_500_000,
-      audioBitsPerSecond: hasAudioTrack ? 160_000 : undefined,
-    });
-  } catch {
-    recorder = new MediaRecorder(stream);
-  }
+  const recorder = createSafeMediaRecorder(
+    stream,
+    preferredMime,
+    resolveRecordingBitrate(resolution),
+    hasAudioTrack
+  );
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
@@ -267,9 +277,9 @@ export async function exportNarratedPresentationVideo(
   const finalBlob = isMp4 ? rawBlob : await injectWebmDuration(rawBlob, totalMs);
   const ext = isMp4 ? 'mp4' : 'webm';
   const aspectTag = aspect === '9:16' ? '_Vertical9x16' : '';
-  const fileName = `${sanitizeBase(project.name)}_Narrado${aspectTag}.${ext}`;
+  const fileName = `${sanitizeBase(project.name)}_Narrado${aspectTag}_${spec.shortLabel}.${ext}`;
 
   await saveVideoToGalleryCrossPlatform(finalBlob, fileName);
-  onProgress?.('Video narrado guardado en Galería', 100);
+  onProgress?.(`Video narrado ${spec.shortLabel} guardado en Galería`, 100);
   return fileName;
 }

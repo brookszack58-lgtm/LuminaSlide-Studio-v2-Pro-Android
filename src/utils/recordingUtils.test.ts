@@ -18,11 +18,15 @@ import {
   parseRemoteCameraPairingPayload,
 } from './qrCode';
 import {
+  DEFAULT_RECORDING_RESOLUTION,
+  RECORDING_RESOLUTION_OPTIONS,
   buildTrimmedFileName,
   clampTrimRange,
   computeVerticalLayoutRects,
   pickSupportedMime,
+  resolveRecordingBitrate,
   resolveRecordingDimensions,
+  resolveRecordingResolutionSpec,
 } from '../services/videoRecorder';
 
 test('computeFacecamRect places circle, card, and wide overlays inside 16:9 canvas bounds', () => {
@@ -415,6 +419,91 @@ test('v2.5.0 buildTrimmedFileName appends _Recorte before extension cleanly', ()
   );
   assert.equal(buildTrimmedFileName('clip.final.webm'), 'clip.final_Recorte.webm');
   assert.equal(buildTrimmedFileName('sin_extension'), 'sin_extension_Recorte');
+});
+
+test('v3.0.3 RECORDING_RESOLUTION_OPTIONS is ordered 480p to 4K with strictly increasing even dims and bitrates', () => {
+  assert.deepEqual(
+    RECORDING_RESOLUTION_OPTIONS.map((o) => o.id),
+    ['480p', '720p', '1080p', '1440p', '2160p']
+  );
+  assert.equal(DEFAULT_RECORDING_RESOLUTION, '1080p');
+
+  for (let i = 0; i < RECORDING_RESOLUTION_OPTIONS.length; i++) {
+    const opt = RECORDING_RESOLUTION_OPTIONS[i];
+    assert.equal(opt.longEdge % 2, 0);
+    assert.equal(opt.shortEdge % 2, 0);
+    assert.ok(opt.videoBitsPerSecond > 0);
+    assert.equal(resolveRecordingBitrate(opt.id), opt.videoBitsPerSecond);
+    if (i > 0) {
+      const prev = RECORDING_RESOLUTION_OPTIONS[i - 1];
+      assert.ok(opt.longEdge > prev.longEdge);
+      assert.ok(opt.shortEdge > prev.shortEdge);
+      assert.ok(opt.videoBitsPerSecond > prev.videoBitsPerSecond);
+    }
+  }
+  assert.equal(resolveRecordingResolutionSpec('unknown' as never).id, '720p');
+});
+
+test('v3.0.3 resolveRecordingDimensions returns exact 16:9 and 9:16 dimensions for 480p through 4K', () => {
+  const expected: Array<[typeof DEFAULT_RECORDING_RESOLUTION, number, number]> = [
+    ['480p', 854, 480],
+    ['720p', 1280, 720],
+    ['1080p', 1920, 1080],
+    ['1440p', 2560, 1440],
+    ['2160p', 3840, 2160],
+  ];
+  for (const [res, longEdge, shortEdge] of expected) {
+    assert.deepEqual(resolveRecordingDimensions('16:9', res), {
+      width: longEdge,
+      height: shortEdge,
+    });
+    assert.deepEqual(resolveRecordingDimensions('9:16', res), {
+      width: shortEdge,
+      height: longEdge,
+    });
+  }
+});
+
+test('v3.0.3 computeVerticalLayoutRects stays inside bounds at 480p and 4K for all 3 layouts', () => {
+  for (const res of ['480p', '2160p'] as const) {
+    const { width, height } = resolveRecordingDimensions('9:16', res);
+    for (const layout of ['split', 'camera-card', 'slide-focus'] as const) {
+      const r = computeVerticalLayoutRects(width, height, layout, true);
+      assert.ok(r.cameraRect);
+      assert.ok(r.slideRect.x >= 0 && r.slideRect.x + r.slideRect.w <= width);
+      assert.ok(r.slideRect.y >= 0 && r.slideRect.y + r.slideRect.h <= height);
+      assert.ok(r.cameraRect.x >= 0 && r.cameraRect.x + r.cameraRect.w <= width);
+      assert.ok(r.cameraRect.y >= 0 && r.cameraRect.y + r.cameraRect.h <= height);
+      assert.ok(Math.abs(r.slideRect.w / r.slideRect.h - 16 / 9) < 0.02);
+    }
+  }
+});
+
+test('v3.0.3 pickSupportedMime prefers High Profile H.264 for high-res MP4 and falls back cleanly', () => {
+  const highResMime = pickSupportedMime(
+    true,
+    true,
+    (m) =>
+      m === 'video/mp4;codecs=avc1.640033,mp4a.40.2' ||
+      m === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'
+  );
+  assert.equal(highResMime, 'video/mp4;codecs=avc1.640033,mp4a.40.2');
+
+  const fhdMime = pickSupportedMime(
+    true,
+    true,
+    (m) =>
+      m === 'video/mp4;codecs=avc1.640028,mp4a.40.2' ||
+      m === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'
+  );
+  assert.equal(fhdMime, 'video/mp4;codecs=avc1.640028,mp4a.40.2');
+
+  const legacyMime = pickSupportedMime(
+    true,
+    true,
+    (m) => m === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' || m === 'video/webm;codecs=vp9,opus'
+  );
+  assert.equal(legacyMime, 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
 });
 
 

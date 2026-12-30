@@ -29,7 +29,81 @@ import { buildJumpCutFileName } from '../services/jumpCutEngine';
 export type RecordingSourceMode = 'stage' | 'screen';
 export type RecordingAudioSource = 'local' | 'remote' | 'both' | 'none';
 export type RecordingAspect = '16:9' | '9:16';
+export type RecordingResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p';
 export type VerticalLayoutMode = 'split' | 'camera-card' | 'slide-focus';
+
+export interface RecordingResolutionOption {
+  id: RecordingResolution;
+  shortLabel: string;
+  label: string;
+  longEdge: number;
+  shortEdge: number;
+  videoBitsPerSecond: number;
+  hint: string;
+}
+
+export const RECORDING_RESOLUTION_OPTIONS: readonly RecordingResolutionOption[] = [
+  {
+    id: '480p',
+    shortLabel: '480p',
+    label: '480p SD',
+    longEdge: 854,
+    shortEdge: 480,
+    videoBitsPerSecond: 3_000_000,
+    hint: 'Ligero · Rápido',
+  },
+  {
+    id: '720p',
+    shortLabel: '720p',
+    label: '720p HD',
+    longEdge: 1280,
+    shortEdge: 720,
+    videoBitsPerSecond: 7_500_000,
+    hint: 'HD estándar',
+  },
+  {
+    id: '1080p',
+    shortLabel: '1080p',
+    label: '1080p Full HD',
+    longEdge: 1920,
+    shortEdge: 1080,
+    videoBitsPerSecond: 14_000_000,
+    hint: 'Recomendada · Nativa',
+  },
+  {
+    id: '1440p',
+    shortLabel: '2K',
+    label: '1440p 2K',
+    longEdge: 2560,
+    shortEdge: 1440,
+    videoBitsPerSecond: 22_000_000,
+    hint: 'Alta nitidez QHD',
+  },
+  {
+    id: '2160p',
+    shortLabel: '4K',
+    label: '2160p 4K',
+    longEdge: 3840,
+    shortEdge: 2160,
+    videoBitsPerSecond: 36_000_000,
+    hint: 'Ultra HD (exige GPU/RAM)',
+  },
+] as const;
+
+export const DEFAULT_RECORDING_RESOLUTION: RecordingResolution = '1080p';
+
+export function resolveRecordingResolutionSpec(
+  resolution: RecordingResolution = '720p'
+): RecordingResolutionOption {
+  return (
+    RECORDING_RESOLUTION_OPTIONS.find((opt) => opt.id === resolution) ||
+    RECORDING_RESOLUTION_OPTIONS[1]
+  );
+}
+
+export function resolveRecordingBitrate(resolution: RecordingResolution = '720p'): number {
+  return resolveRecordingResolutionSpec(resolution).videoBitsPerSecond;
+}
 
 export interface LiveStrokeFrame {
   color: string;
@@ -66,6 +140,7 @@ export interface CompletedRecording {
   hasSystemAudio: boolean;
   mode: RecordingSourceMode;
   aspect: RecordingAspect;
+  resolution: RecordingResolution;
   width: number;
   height: number;
   fileName: string;
@@ -86,15 +161,20 @@ export interface LiveStudioRecordingHandle {
   micWarning: string | null;
   mode: RecordingSourceMode;
   aspect: RecordingAspect;
+  resolution: RecordingResolution;
 }
 
-export function resolveRecordingDimensions(aspect: RecordingAspect): {
+export function resolveRecordingDimensions(
+  aspect: RecordingAspect,
+  resolution: RecordingResolution = '720p'
+): {
   width: number;
   height: number;
 } {
+  const spec = resolveRecordingResolutionSpec(resolution);
   return aspect === '9:16'
-    ? { width: 720, height: 1280 }
-    : { width: 1280, height: 720 };
+    ? { width: spec.shortEdge, height: spec.longEdge }
+    : { width: spec.longEdge, height: spec.shortEdge };
 }
 
 export interface VerticalLayoutRects {
@@ -110,17 +190,18 @@ export function computeVerticalLayoutRects(
   layout: VerticalLayoutMode,
   hasCamera: boolean
 ): VerticalLayoutRects {
+  const rScale = width / 720;
   if (!hasCamera) {
-    const sw = width - 32;
+    const sw = width - Math.round(32 * rScale);
     const sh = Math.round((sw * 9) / 16);
     return {
       cameraRect: null,
       slideRect: {
-        x: 16,
+        x: Math.round(16 * rScale),
         y: Math.round((height - sh) / 2),
         w: sw,
         h: sh,
-        radius: 18,
+        radius: Math.round(18 * rScale),
       },
       isCameraUnderSlide: false,
       dividerY: null,
@@ -137,7 +218,7 @@ export function computeVerticalLayoutRects(
         y: height - sh - Math.round(height * 0.1),
         w: sw,
         h: sh,
-        radius: 20,
+        radius: Math.round(20 * rScale),
       },
       isCameraUnderSlide: true,
       dividerY: null,
@@ -145,7 +226,7 @@ export function computeVerticalLayoutRects(
   }
 
   if (layout === 'slide-focus') {
-    const sw = width - 28;
+    const sw = width - Math.round(28 * rScale);
     const sh = Math.round((sw * 9) / 16);
     const cw = Math.round(width * 0.56);
     const ch = Math.round(height * 0.34);
@@ -155,14 +236,14 @@ export function computeVerticalLayoutRects(
         y: Math.round(height * 0.55),
         w: cw,
         h: ch,
-        radius: 26,
+        radius: Math.round(26 * rScale),
       },
       slideRect: {
-        x: 14,
+        x: Math.round(14 * rScale),
         y: Math.round(height * 0.14),
         w: sw,
         h: sh,
-        radius: 16,
+        radius: Math.round(16 * rScale),
       },
       isCameraUnderSlide: false,
       dividerY: null,
@@ -171,17 +252,17 @@ export function computeVerticalLayoutRects(
 
   // Default: 'split' — Camera top 54%, Slide bottom 46%
   const splitY = Math.round(height * 0.54);
-  const sw = width - 40;
+  const sw = width - Math.round(40 * rScale);
   const sh = Math.round((sw * 9) / 16);
   const bottomH = height - splitY;
   return {
     cameraRect: { x: 0, y: 0, w: width, h: splitY, radius: 0 },
     slideRect: {
-      x: 20,
+      x: Math.round(20 * rScale),
       y: splitY + Math.round((bottomH - sh) / 2),
       w: sw,
       h: sh,
-      radius: 18,
+      radius: Math.round(18 * rScale),
     },
     isCameraUnderSlide: false,
     dividerY: splitY,
@@ -228,11 +309,23 @@ export function pickSupportedMime(
 
   const mp4Candidates = withAudio
     ? [
+        'video/mp4;codecs=avc1.640033,mp4a.40.2',
+        'video/mp4;codecs=avc1.64002A,mp4a.40.2',
+        'video/mp4;codecs=avc1.640028,mp4a.40.2',
+        'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
         'video/mp4;codecs=avc1,mp4a.40.2',
         'video/mp4',
       ]
-    : ['video/mp4;codecs=avc1.42E01E', 'video/mp4'];
+    : [
+        'video/mp4;codecs=avc1.640033',
+        'video/mp4;codecs=avc1.64002A',
+        'video/mp4;codecs=avc1.640028',
+        'video/mp4;codecs=avc1.4D4028',
+        'video/mp4;codecs=avc1.42E01E',
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+      ];
 
   const webmCandidates = withAudio
     ? [
@@ -253,6 +346,40 @@ export function pickSupportedMime(
     }
   }
   return '';
+}
+
+export function createSafeMediaRecorder(
+  stream: MediaStream,
+  preferredMime: string,
+  videoBitsPerSecond: number,
+  hasAudioTrack: boolean
+): MediaRecorder {
+  const audioBitsPerSecond = hasAudioTrack ? 160_000 : undefined;
+  try {
+    const recOpts: MediaRecorderOptions = {
+      videoBitsPerSecond,
+      audioBitsPerSecond,
+    };
+    if (preferredMime) recOpts.mimeType = preferredMime;
+    return new MediaRecorder(stream, recOpts);
+  } catch {
+    try {
+      if (preferredMime) {
+        return new MediaRecorder(stream, { mimeType: preferredMime });
+      }
+    } catch {
+      // fall through to WebM fallback
+    }
+    try {
+      const webmFallback = pickSupportedMime(hasAudioTrack, false);
+      if (webmFallback) {
+        return new MediaRecorder(stream, { mimeType: webmFallback });
+      }
+    } catch {
+      // fall through to browser defaults
+    }
+    return new MediaRecorder(stream);
+  }
 }
 
 function sanitizeFileBase(name: string): string {
@@ -501,12 +628,14 @@ function drawStageOverlaysToCanvas(
   height: number,
   state: Pick<LiveRecordingFrameState, 'stageTool' | 'pointer' | 'strokes'>
 ) {
+  const scale = Math.max(0.75, height / 720);
+
   // 1) Freehand strokes
   if (state.strokes.length > 0) {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(4, Math.round(width * 0.0055));
+    ctx.lineWidth = Math.max(3, Math.round(width * 0.0055));
     for (const stroke of state.strokes) {
       if (stroke.points.length === 0) continue;
       ctx.strokeStyle = stroke.color;
@@ -544,12 +673,12 @@ function drawStageOverlaysToCanvas(
     const py = state.pointer.ny * height;
     ctx.save();
     ctx.shadowColor = 'rgba(239, 68, 68, 0.9)';
-    ctx.shadowBlur = 18;
+    ctx.shadowBlur = Math.round(18 * scale);
     ctx.fillStyle = '#EF4444';
     ctx.beginPath();
-    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.arc(px, py, 9 * scale, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
     ctx.strokeStyle = 'rgba(255,255,255,0.85)';
     ctx.stroke();
     ctx.restore();
@@ -560,6 +689,7 @@ export interface StartLiveStudioRecordingOptions {
   projectName: string;
   mode: RecordingSourceMode;
   aspect?: RecordingAspect;
+  resolution?: RecordingResolution;
   verticalLayout?: VerticalLayoutMode;
   includeMic: boolean;
   audioSource?: RecordingAudioSource;
@@ -573,7 +703,7 @@ export interface StartLiveStudioRecordingOptions {
 }
 
 /**
- * Starts a reliable 30fps live studio recording in 16:9 (1280×720) or vertical 9:16 (720×1280):
+ * Starts a reliable 30fps live studio recording in 480p, 720p, 1080p, 2K (1440p) or 4K (2160p):
  * - Prefers MP4 (H.264/AAC) ready for WhatsApp & social media, falling back to WebM
  * - Supports Clean Presentation Stage (16:9 / 9:16 Reels-TikTok layouts) OR Screen/Tab capture
  * - Composites the live beautified Facecam overlay (including Center Stage & remote 1080p)
@@ -588,8 +718,10 @@ export async function startLiveStudioRecording(
   }
 
   const aspect: RecordingAspect = options.aspect ?? '16:9';
+  const resolution: RecordingResolution = options.resolution ?? DEFAULT_RECORDING_RESOLUTION;
+  const resolutionSpec = resolveRecordingResolutionSpec(resolution);
   const verticalLayout: VerticalLayoutMode = options.verticalLayout ?? 'split';
-  const { width, height } = resolveRecordingDimensions(aspect);
+  const { width, height } = resolveRecordingDimensions(aspect, resolution);
   const outCanvas = document.createElement('canvas');
   outCanvas.width = width;
   outCanvas.height = height;
@@ -597,14 +729,21 @@ export async function startLiveStudioRecording(
   if (!ctx) {
     throw new Error('No se pudo inicializar el lienzo de grabación.');
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   // Offscreen 16:9 slide stage used when recording vertical 9:16 so transitions, zoom & overlays stay crisp
   const slideStageCanvas = aspect === '9:16' ? document.createElement('canvas') : null;
   let slideStageCtx: CanvasRenderingContext2D | null = null;
   if (slideStageCanvas) {
-    slideStageCanvas.width = 1280;
-    slideStageCanvas.height = 720;
+    const stageDims = resolveRecordingDimensions('16:9', resolution);
+    slideStageCanvas.width = stageDims.width;
+    slideStageCanvas.height = stageDims.height;
     slideStageCtx = slideStageCanvas.getContext('2d', { alpha: false });
+    if (slideStageCtx) {
+      slideStageCtx.imageSmoothingEnabled = true;
+      slideStageCtx.imageSmoothingQuality = 'high';
+    }
   }
 
   let displayStream: MediaStream | null = null;
@@ -629,8 +768,8 @@ export async function startLiveStudioRecording(
       } = {
         video: {
           frameRate: { ideal: 30, max: 60 },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          width: { ideal: width },
+          height: { ideal: height },
         },
         audio: true,
         preferCurrentTab: true,
@@ -1106,17 +1245,12 @@ export async function startLiveStudioRecording(
   const hasAudioTrack = combinedStream.getAudioTracks().length > 0;
   const preferredMime = pickSupportedMime(hasAudioTrack, options.preferMp4 ?? true);
 
-  let recorder: MediaRecorder;
-  try {
-    const recOpts: MediaRecorderOptions = {
-      videoBitsPerSecond: 7_500_000,
-      audioBitsPerSecond: hasAudioTrack ? 160_000 : undefined,
-    };
-    if (preferredMime) recOpts.mimeType = preferredMime;
-    recorder = new MediaRecorder(combinedStream, recOpts);
-  } catch {
-    recorder = new MediaRecorder(combinedStream);
-  }
+  const recorder = createSafeMediaRecorder(
+    combinedStream,
+    preferredMime,
+    resolveRecordingBitrate(resolution),
+    hasAudioTrack
+  );
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
@@ -1220,7 +1354,7 @@ export async function startLiveStudioRecording(
         const fileExt: 'webm' | 'mp4' = isMp4 ? 'mp4' : 'webm';
         const suffix = options.mode === 'screen' ? 'Pantalla' : 'EnVivo';
         const aspectTag = aspect === '9:16' ? '_Vertical9x16' : '';
-        const fileName = `${sanitizeFileBase(options.projectName)}_${suffix}${aspectTag}.${fileExt}`;
+        const fileName = `${sanitizeFileBase(options.projectName)}_${suffix}${aspectTag}_${resolutionSpec.shortLabel}.${fileExt}`;
 
         resolve({
           blob: finalBlob,
@@ -1233,6 +1367,7 @@ export async function startLiveStudioRecording(
           hasSystemAudio,
           mode: options.mode,
           aspect,
+          resolution,
           width,
           height,
           fileName,
@@ -1289,6 +1424,7 @@ export async function startLiveStudioRecording(
     micWarning,
     mode: options.mode,
     aspect,
+    resolution,
   };
 }
 
@@ -1682,21 +1818,26 @@ export async function startCanvasVoiceRecording(
 }
 
 /**
- * Generates an automated 1280×720 30fps HD Showcase WebM video cycling through
+ * Generates an automated 30fps Showcase video (480p up to 4K) cycling through
  * every slide with smooth transitions and accurate WebM duration metadata.
  */
 export async function exportAutomatedVideoShowcase(
   project: ProjectData,
-  onProgress?: (label: string, pct: number) => void
+  onProgress?: (label: string, pct: number) => void,
+  resolution: RecordingResolution = DEFAULT_RECORDING_RESOLUTION
 ): Promise<string> {
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Tu navegador no admite grabación de video MediaRecorder.');
   }
 
-  onProgress?.('Renderizando láminas en alta resolución...', 8);
+  const spec = resolveRecordingResolutionSpec(resolution);
+  const { width, height } = resolveRecordingDimensions('16:9', resolution);
+  const renderScale = Math.min(2, Math.max(1, width / CANVAS_WIDTH));
+
+  onProgress?.(`Renderizando láminas en ${spec.label}...`, 8);
   const renderedSlides: HTMLCanvasElement[] = [];
   for (let i = 0; i < project.slides.length; i++) {
-    const c = await renderFullSlideToCanvas(project.slides[i]);
+    const c = await renderFullSlideToCanvas(project.slides[i], undefined, renderScale);
     renderedSlides.push(c);
     onProgress?.(
       `Preparando lámina ${i + 1} de ${project.slides.length}...`,
@@ -1704,12 +1845,12 @@ export async function exportAutomatedVideoShowcase(
     );
   }
 
-  const width = 1280;
-  const height = 720;
   const outCanvas = document.createElement('canvas');
   outCanvas.width = width;
   outCanvas.height = height;
   const ctx = outCanvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   if (renderedSlides[0]) {
     ctx.drawImage(renderedSlides[0], 0, 0, width, height);
@@ -1717,10 +1858,12 @@ export async function exportAutomatedVideoShowcase(
 
   const stream = outCanvas.captureStream(30);
   const mimeType = pickSupportedMime(false) || 'video/webm';
-  const recorder = new MediaRecorder(stream, {
+  const recorder = createSafeMediaRecorder(
+    stream,
     mimeType,
-    videoBitsPerSecond: 4_000_000,
-  });
+    resolveRecordingBitrate(resolution),
+    false
+  );
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
@@ -1728,7 +1871,10 @@ export async function exportAutomatedVideoShowcase(
   };
 
   const stopPromise = new Promise<Blob>((resolve) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    recorder.onstop = () => {
+      const actualMime = recorder.mimeType || mimeType || 'video/webm';
+      resolve(new Blob(chunks, { type: actualMime }));
+    };
   });
 
   const slideDurationMs = 2400;
@@ -1772,7 +1918,7 @@ export async function exportAutomatedVideoShowcase(
       elapsed += frameStepMs;
       if (f % 6 === 0) {
         onProgress?.(
-          `Grabando video HD · Lámina ${sIdx + 1} de ${renderedSlides.length}...`,
+          `Grabando video ${spec.shortLabel} · Lámina ${sIdx + 1} de ${renderedSlides.length}...`,
           Math.min(96, Math.round(45 + (elapsed / totalMs) * 51))
         );
       }
@@ -1785,13 +1931,14 @@ export async function exportAutomatedVideoShowcase(
   const rawBlob = await stopPromise;
   stream.getTracks().forEach((t) => t.stop());
 
+  const finalMime = rawBlob.type || mimeType;
   const actualDurationMs = Math.max(totalMs, Math.round(performance.now() - startedAt));
-  const finalBlob = mimeType.includes('mp4')
+  const finalBlob = finalMime.includes('mp4')
     ? rawBlob
     : await injectWebmDuration(rawBlob, actualDurationMs);
 
-  const fileName = `${sanitizeFileBase(project.name)}_Showcase_HD.${mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+  const fileName = `${sanitizeFileBase(project.name)}_Showcase_${spec.shortLabel}.${finalMime.includes('mp4') ? 'mp4' : 'webm'}`;
   downloadVideoBlob(finalBlob, fileName);
-  onProgress?.('Video HD descargado', 100);
+  onProgress?.(`Video ${spec.shortLabel} descargado`, 100);
   return fileName;
 }

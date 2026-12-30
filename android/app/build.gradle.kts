@@ -13,8 +13,8 @@ android {
         applicationId = "com.luminaslide.studio.pro"
         minSdk = 24
         targetSdk = 35
-        versionCode = 302
-        versionName = "3.0.2"
+        versionCode = 303
+        versionName = "3.0.3"
     }
 
     signingConfigs {

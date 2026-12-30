@@ -52,13 +52,17 @@ import {
 import { getTransitionConfig } from '../utils/transitions';
 import { renderFullSlideToCanvas } from '../services/exporters';
 import {
+  DEFAULT_RECORDING_RESOLUTION,
+  RECORDING_RESOLUTION_OPTIONS,
   clampTrimRange,
   exportCompletedRecording,
+  resolveRecordingResolutionSpec,
   startLiveStudioRecording,
   type CompletedRecording,
   type LiveStudioRecordingHandle,
   type RecordingAspect,
   type RecordingAudioSource,
+  type RecordingResolution,
   type RecordingSourceMode,
   type VerticalLayoutMode,
 } from '../services/videoRecorder';
@@ -1075,6 +1079,24 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   const [recordingPaused, setRecordingPaused] = useState(false);
   const [recordingMode, setRecordingMode] = useState<RecordingSourceMode>('stage');
   const [recordingAspect, setRecordingAspect] = useState<RecordingAspect>('16:9');
+  const [recordingResolution, setRecordingResolution] = useState<RecordingResolution>(() => {
+    try {
+      const saved = window.localStorage.getItem('luminaslide_recording_resolution_v1');
+      if (RECORDING_RESOLUTION_OPTIONS.some((opt) => opt.id === saved)) {
+        return saved as RecordingResolution;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_RECORDING_RESOLUTION;
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('luminaslide_recording_resolution_v1', recordingResolution);
+    } catch {
+      // ignore storage errors
+    }
+  }, [recordingResolution]);
   const [verticalLayout, setVerticalLayout] = useState<VerticalLayoutMode>('split');
   const [includeMic, setIncludeMic] = useState(true);
   const [audioSource, setAudioSource] = useState<RecordingAudioSource>('local');
@@ -1746,12 +1768,18 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       facecamConfig.performanceMode === 'fluid' ||
       (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
 
+    const wantsHighResCam =
+      !constrained &&
+      (recordingResolution === '1080p' ||
+        recordingResolution === '1440p' ||
+        recordingResolution === '2160p');
+
     let timedOut = false;
     let timeoutId = 0;
     const streamPromise = navigator.mediaDevices.getUserMedia({
       video: {
-        width: { ideal: constrained ? 960 : 1280 },
-        height: { ideal: constrained ? 540 : 720 },
+        width: { ideal: constrained ? 960 : wantsHighResCam ? 1920 : 1280 },
+        height: { ideal: constrained ? 540 : wantsHighResCam ? 1080 : 720 },
         frameRate: { ideal: 30, max: 30 },
         facingMode: 'user',
       },
@@ -1785,7 +1813,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       ]);
     }
     return true;
-  }, [facecamConfig.performanceMode, showNotice]);
+  }, [facecamConfig.performanceMode, recordingResolution, showNotice]);
 
   const facecamConfigRef = useRef(facecamConfig);
   facecamConfigRef.current = facecamConfig;
@@ -2046,6 +2074,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         projectName: project.name,
         mode: recordingMode,
         aspect: recordingAspect,
+        resolution: recordingResolution,
         verticalLayout,
         includeMic: effectiveAudioSource !== 'none',
         audioSource: effectiveAudioSource,
@@ -2092,13 +2121,16 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
               : handle.hasMicAudio
                 ? 'tu voz'
                 : null;
+        const resLabel = resolveRecordingResolutionSpec(handle.resolution).shortLabel;
         const formatLabel =
-          handle.aspect === '9:16' ? 'Vertical 9:16 HD' : 'escena 16:9 HD';
+          handle.aspect === '9:16'
+            ? `Vertical 9:16 ${resLabel}`
+            : `escena 16:9 ${resLabel}`;
         showNotice(
           recordingMode === 'screen'
             ? audioLabel
-              ? `Grabando pantalla + ${audioLabel} en vivo`
-              : 'Grabando pantalla en vivo'
+              ? `Grabando pantalla ${resLabel} + ${audioLabel} en vivo`
+              : `Grabando pantalla ${resLabel} en vivo`
             : audioLabel
               ? `Grabando ${formatLabel} + ${audioLabel} (MP4 Pro)`
               : `Grabando ${formatLabel} (MP4 Pro)`,
@@ -2114,6 +2146,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     recording,
     recordingMode,
     recordingAspect,
+    recordingResolution,
     verticalLayout,
     includeMic,
     audioSource,
@@ -3410,6 +3443,25 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
                 <span>{recordingAspect}</span>
               </button>
             )}
+            <select
+              id="select-live-resolution"
+              aria-label="Resolución de grabación"
+              disabled={recording}
+              value={recordingResolution}
+              onChange={(e) => setRecordingResolution(e.target.value as RecordingResolution)}
+              title="Resolución de grabación (desde 480p SD hasta 4K Ultra HD)"
+              className={`h-8 px-1.5 rounded-md border text-[10.5px] font-semibold font-mono outline-none transition disabled:opacity-45 cursor-pointer ${
+                recordingResolution === '2160p' || recordingResolution === '1440p'
+                  ? 'bg-[#D4A853]/18 border-[#D4A853]/55 text-[#F3CF86]'
+                  : 'bg-[#181C24] border-white/[0.1] text-[#CBD5E1] hover:border-[#D4A853]/50 hover:text-white'
+              }`}
+            >
+              {RECORDING_RESOLUTION_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id} className="bg-[#11141A] text-[#F1F5F9]">
+                  {opt.shortLabel}
+                </option>
+              ))}
+            </select>
             <button
               id="btn-live-record"
               onClick={toggleRecording}
@@ -4044,6 +4096,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         onChangeRecordingMode={setRecordingMode}
         recordingAspect={recordingAspect}
         onChangeRecordingAspect={setRecordingAspect}
+        recordingResolution={recordingResolution}
+        onChangeRecordingResolution={setRecordingResolution}
         verticalLayout={verticalLayout}
         onChangeVerticalLayout={setVerticalLayout}
         includeMic={includeMic}

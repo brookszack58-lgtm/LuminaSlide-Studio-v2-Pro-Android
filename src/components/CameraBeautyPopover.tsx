@@ -61,11 +61,16 @@ import type {
 } from '../services/remoteCameraRtc';
 import { STUDIO_BACKGROUNDS } from '../data/studioBackgrounds';
 import { aiCameraEngine, type AICameraStatusSnapshot } from '../services/aiCameraEngine';
-import type {
-  RecordingAspect,
-  RecordingAudioSource,
-  RecordingSourceMode,
-  VerticalLayoutMode,
+import {
+  DEFAULT_RECORDING_RESOLUTION,
+  RECORDING_RESOLUTION_OPTIONS,
+  resolveRecordingDimensions,
+  resolveRecordingResolutionSpec,
+  type RecordingAspect,
+  type RecordingAudioSource,
+  type RecordingResolution,
+  type RecordingSourceMode,
+  type VerticalLayoutMode,
 } from '../services/videoRecorder';
 
 type StudioTab = 'record' | 'beauty' | 'background' | 'avatar';
@@ -123,6 +128,8 @@ interface CameraBeautyPopoverProps {
   onChangeRecordingMode: (mode: RecordingSourceMode) => void;
   recordingAspect?: RecordingAspect;
   onChangeRecordingAspect?: (aspect: RecordingAspect) => void;
+  recordingResolution?: RecordingResolution;
+  onChangeRecordingResolution?: (resolution: RecordingResolution) => void;
   verticalLayout?: VerticalLayoutMode;
   onChangeVerticalLayout?: (layout: VerticalLayoutMode) => void;
   includeMic: boolean;
@@ -186,6 +193,8 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
   onChangeRecordingMode,
   recordingAspect = '16:9',
   onChangeRecordingAspect,
+  recordingResolution = DEFAULT_RECORDING_RESOLUTION,
+  onChangeRecordingResolution,
   verticalLayout = 'split',
   onChangeVerticalLayout,
   includeMic,
@@ -2271,7 +2280,13 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                       Formato de video (16:9 / 9:16)
                     </span>
                     <span className="text-[9.5px] font-mono text-[#94A3B8]">
-                      {recordingAspect === '9:16' ? '720×1280' : '1280×720'}
+                      {(() => {
+                        const dims = resolveRecordingDimensions(
+                          recordingAspect,
+                          recordingResolution
+                        );
+                        return `${dims.width}×${dims.height}`;
+                      })()}
                     </span>
                   </div>
 
@@ -2288,7 +2303,7 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                       }`}
                     >
                       <div className="text-[11px] font-semibold">Horizontal 16:9</div>
-                      <div className="text-[9.5px] text-[#94A3B8]">YouTube · Clases · HD</div>
+                      <div className="text-[9.5px] text-[#94A3B8]">YouTube · Clases · Pro</div>
                     </button>
 
                     <button
@@ -2306,6 +2321,49 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                       <div className="text-[9.5px] text-[#94A3B8]">TikTok · Reels · Shorts</div>
                     </button>
                   </div>
+
+                  {onChangeRecordingResolution && (() => {
+                    const spec = resolveRecordingResolutionSpec(recordingResolution);
+                    const dims = resolveRecordingDimensions(recordingAspect, recordingResolution);
+                    return (
+                      <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold text-[#CBD5E1]">
+                            Resolución de grabación
+                          </span>
+                          <span className="text-[9.5px] font-mono text-[#D4A853]">
+                            {spec.label} · {spec.hint}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1 bg-[#10141C] p-1 rounded-lg border border-white/[0.06]">
+                          {RECORDING_RESOLUTION_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              id={`btn-res-${opt.id}`}
+                              type="button"
+                              disabled={recording}
+                              onClick={() => onChangeRecordingResolution(opt.id)}
+                              title={`${opt.label} (${opt.hint})`}
+                              className={`h-7 rounded-md text-[10px] font-semibold font-mono transition disabled:opacity-50 ${
+                                recordingResolution === opt.id
+                                  ? opt.id === '2160p' || opt.id === '1440p'
+                                    ? 'bg-[#D4A853]/25 text-[#F3CF86] border border-[#D4A853]/60'
+                                    : 'bg-[#10B981]/24 text-[#6EE7B7] border border-[#10B981]/55'
+                                  : 'text-[#94A3B8] hover:text-white border border-transparent'
+                              }`}
+                            >
+                              {opt.shortLabel}
+                            </button>
+                          ))}
+                        </div>
+                        {recordingResolution === '2160p' && (
+                          <p className="text-[9.5px] text-amber-300/90 leading-snug">
+                            4K Ultra HD ({dims.width}×{dims.height}) exige más GPU/RAM en dispositivos móviles; si bajan los FPS usa 2K o 1080p.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {recordingAspect === '9:16' && onChangeVerticalLayout && (
                     <div className="space-y-1 pt-0.5">
@@ -2551,10 +2609,8 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
       <div className="px-4 py-3 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
         <span className="text-[10px] text-[#94A3B8] truncate">
           {recordingMode === 'screen'
-            ? 'Pantalla/Pestaña'
-            : recordingAspect === '9:16'
-              ? 'Vertical 9:16 HD'
-              : 'Escena 16:9 HD'}
+            ? `Pantalla ${resolveRecordingResolutionSpec(recordingResolution).shortLabel}`
+            : `${recordingAspect === '9:16' ? 'Vertical 9:16' : 'Escena 16:9'} · ${resolveRecordingResolutionSpec(recordingResolution).shortLabel}`}
           {includeMic ? ' · Con voz' : ' · Sin voz'}
           {vbg.mode !== 'none' ? ' · Fondo IA' : ''}
         </span>
