@@ -841,6 +841,57 @@ export async function startLiveStudioRecording(
   let pausedAccumMs = 0;
   const beautyBuffers = createBeautyScratchBuffers();
 
+  // Defined BEFORE paintFrame() so initial synchronous frame render never hits a TDZ ReferenceError
+  const getAudioLevel = (): number => {
+    if (!analyser || !analyserData) return 0;
+    analyser.getByteTimeDomainData(analyserData);
+    let sumSq = 0;
+    for (let i = 0; i < analyserData.length; i++) {
+      const v = (analyserData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / analyserData.length);
+    return Math.min(1, rms * 3.8);
+  };
+
+  let avatarFreqData: Uint8Array<ArrayBuffer> | null = null;
+  let smoothedAvatarFormant = 0.5;
+  const getAvatarVoiceMetrics = (): { level: number; formant: number } => {
+    const activeAnalyser = voiceAnalyser ?? analyser;
+    const activeBuf = voiceAnalyser ? voiceAnalyserData : analyserData;
+    if (!activeAnalyser || !activeBuf) {
+      return { level: 0, formant: 0.5 };
+    }
+    activeAnalyser.getByteTimeDomainData(activeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < activeBuf.length; i++) {
+      const v = (activeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / activeBuf.length);
+    const level = Math.min(1, rms * 3.8);
+    if (level >= 0.04 && audioCtx) {
+      if (!avatarFreqData || avatarFreqData.length !== activeAnalyser.frequencyBinCount) {
+        avatarFreqData = new Uint8Array(new ArrayBuffer(activeAnalyser.frequencyBinCount));
+      }
+      activeAnalyser.getByteFrequencyData(avatarFreqData);
+      const hzPerBin = (audioCtx.sampleRate || 48000) / activeAnalyser.fftSize;
+      const lowStart = Math.max(1, Math.floor(150 / hzPerBin));
+      const lowEnd = Math.min(avatarFreqData.length - 1, Math.ceil(650 / hzPerBin));
+      const highStart = Math.max(lowEnd + 1, Math.floor(900 / hzPerBin));
+      const highEnd = Math.min(avatarFreqData.length - 1, Math.ceil(2800 / hzPerBin));
+      let lowE = 0;
+      let highE = 0;
+      for (let i = lowStart; i <= lowEnd; i++) lowE += avatarFreqData[i];
+      for (let i = highStart; i <= highEnd; i++) highE += avatarFreqData[i];
+      const lowAvg = lowE / Math.max(1, lowEnd - lowStart + 1);
+      const highAvg = highE / Math.max(1, highEnd - highStart + 1);
+      const rawFormant = highAvg / Math.max(1, lowAvg * 0.72 + highAvg);
+      smoothedAvatarFormant = smoothedAvatarFormant * 0.65 + Math.max(0, Math.min(1, rawFormant)) * 0.35;
+    }
+    return { level, formant: smoothedAvatarFormant };
+  };
+
   const drawRoundedCard = (
     targetCtx: CanvasRenderingContext2D,
     src: HTMLCanvasElement,
@@ -972,7 +1023,8 @@ export async function startLiveStudioRecording(
     const state = options.getFrameState();
     const avatarOn = Boolean(state.facecamConfig.photoAvatar?.enabled);
     if (avatarOn) {
-      aiCameraEngine.setVoiceLevel(getAudioLevel());
+      const voice = getAvatarVoiceMetrics();
+      aiCameraEngine.setVoiceLevel(voice.level, voice.formant);
     }
     const isCamTransparent = avatarOn
       ? state.facecamConfig.photoAvatar.bgMode === 'transparent' ||
@@ -1209,18 +1261,6 @@ export async function startLiveStudioRecording(
     });
 
     return stopPromise;
-  };
-
-  const getAudioLevel = (): number => {
-    if (!analyser || !analyserData) return 0;
-    analyser.getByteTimeDomainData(analyserData);
-    let sumSq = 0;
-    for (let i = 0; i < analyserData.length; i++) {
-      const v = (analyserData[i] - 128) / 128;
-      sumSq += v * v;
-    }
-    const rms = Math.sqrt(sumSq / analyserData.length);
-    return Math.min(1, rms * 3.8);
   };
 
   const setNoiseReduction = (enabled: boolean) => {

@@ -72,6 +72,7 @@ void main() {
 `;
 
 const AVATAR_VERT_SHADER = `
+precision mediump float;
 attribute vec2 aUv;
 
 uniform vec2 uPhotoCropScale;
@@ -96,6 +97,9 @@ uniform float uRoll;
 uniform vec2 uTranslate;
 uniform float uBreath;
 uniform float uJawOpen;
+uniform float uMouthPucker;
+uniform float uMouthFunnel;
+uniform float uMouthWide;
 uniform float uSmile;
 uniform float uBrowUp;
 uniform float uBrowDown;
@@ -108,30 +112,41 @@ void main() {
   // Local facial vertex rigging in portrait UV space (0,0 = top-left)
   vec2 uv = aUv;
 
-  // Lower jaw & chin smooth Gaussian drop from voice/jawOpen
-  float jawRegion = smoothstep(uMouthCenter.y - 0.01, uMouthCenter.y + uMouthRadius.y * 1.4, aUv.y);
-  float jx = (aUv.x - uMouthCenter.x) / max(0.06, uFaceRadius.x * 0.72);
-  float jawHoriz = exp(-(jx * jx));
-  float jfLo = min(uMouthCenter.y + uFaceRadius.y * 0.55, uNeckY + 0.06);
-  float jfHi = max(jfLo + 0.02, uNeckY + 0.08);
+  // Natural chin & lower-jaw silhouette descent (coordinated with fragment anatomical lip-parting)
+  float jawStart = uMouthCenter.y + max(0.006, uMouthRadius.y * 0.35);
+  float jawEnd = uMouthCenter.y + max(0.032, uMouthRadius.y * 1.85);
+  float jawRegion = smoothstep(jawStart, jawEnd, aUv.y);
+  float jx = (aUv.x - uMouthCenter.x) / max(0.06, uFaceRadius.x * 0.82);
+  float jawHoriz = exp(-(jx * jx) * 0.85);
+  float jfLo = min(uMouthCenter.y + uFaceRadius.y * 0.64, uNeckY + 0.04);
+  float jfHi = max(jfLo + 0.03, uNeckY + 0.11);
   float jawFalloff = 1.0 - smoothstep(jfLo, jfHi, aUv.y);
-  uv.y += uJawOpen * 0.032 * jawRegion * jawHoriz * jawFalloff;
+  // Gentle, natural chin follow-through coordinated with fragment lip-parting (never over-stretches jaw)
+  uv.y += uJawOpen * max(0.014, uFaceRadius.y * 0.075) * jawRegion * jawHoriz * jawFalloff;
 
-  // Subtle mouth corner lift on smile
+  // Subtle vowel corner shaping (keeps corners clean and well-ordered)
   float mDx = (aUv.x - uMouthCenter.x) / max(0.04, uMouthRadius.x);
-  float mDy = (aUv.y - uMouthCenter.y) / max(0.025, uMouthRadius.y * 2.4);
-  float mc = abs(mDx) - 0.9;
-  float cornerMask = exp(-(mc * mc) * 3.0) * exp(-mDy * mDy * 1.6);
-  uv.y -= uSmile * 0.013 * cornerMask;
-  uv.x += sign(mDx) * uSmile * 0.008 * cornerMask;
+  float mDy = (aUv.y - uMouthCenter.y) / max(0.025, uMouthRadius.y * 2.2);
+  float mc = abs(mDx) - 0.88;
+  float cornerMask = exp(-(mc * mc) * 3.2) * exp(-mDy * mDy * 1.8);
+  uv.y -= uSmile * 0.010 * cornerMask;
+  float cornerWidthShift = (uSmile * 0.006 + uMouthWide * 0.005) - (uMouthPucker * 0.007 + uMouthFunnel * 0.006);
+  uv.x += sign(mDx) * cornerWidthShift * cornerMask;
+
+  // Subtle cheek lift on genuine smile
+  float lcDx = (aUv.x - (uMouthCenter.x - uFaceRadius.x * 0.42)) / max(0.05, uFaceRadius.x * 0.36);
+  float rcDx = (aUv.x - (uMouthCenter.x + uFaceRadius.x * 0.42)) / max(0.05, uFaceRadius.x * 0.36);
+  float cDy = (aUv.y - (uMouthCenter.y - uFaceRadius.y * 0.22)) / max(0.04, uFaceRadius.y * 0.28);
+  float cheekMask = exp(-(lcDx * lcDx + cDy * cDy)) + exp(-(rcDx * rcDx + cDy * cDy));
+  uv.y -= uSmile * 0.007 * cheekMask;
 
   // Eyebrow lift / furrow
-  float browDelta = (uBrowUp - uBrowDown * 0.6) * 0.016;
-  float lbx = (aUv.x - uLeftEye.x) / max(0.04, uFaceRadius.x * 0.34);
-  float lby = (aUv.y - uLeftBrowY) / 0.042;
+  float browDelta = (uBrowUp - uBrowDown * 0.65) * 0.020;
+  float lbx = (aUv.x - uLeftEye.x) / max(0.04, uFaceRadius.x * 0.36);
+  float lby = (aUv.y - uLeftBrowY) / 0.045;
   float lBrowMask = exp(-(lbx * lbx + lby * lby));
-  float rbx = (aUv.x - uRightEye.x) / max(0.04, uFaceRadius.x * 0.34);
-  float rby = (aUv.y - uRightBrowY) / 0.042;
+  float rbx = (aUv.x - uRightEye.x) / max(0.04, uFaceRadius.x * 0.36);
+  float rby = (aUv.y - uRightBrowY) / 0.045;
   float rBrowMask = exp(-(rbx * rbx + rby * rby));
   uv.y -= browDelta * (lBrowMask + rBrowMask);
 
@@ -151,7 +166,7 @@ void main() {
   float hwLo = max(0.05, uNeckY - 0.05);
   float hwHi = hwLo + 0.21;
   float headWeight = 1.0 - smoothstep(hwLo, hwHi, aUv.y);
-  float motionWeight = 0.18 + 0.82 * headWeight;
+  float motionWeight = 0.16 + 0.84 * headWeight;
 
   float yaw = uYaw * motionWeight;
   float pitch = uPitch * motionWeight;
@@ -201,6 +216,7 @@ varying vec2 vPhotoUv;
 uniform sampler2D uPhoto;
 uniform float uHasCutout;
 
+uniform vec2 uFaceRadius;
 uniform vec2 uLeftEye;
 uniform vec2 uLeftEyeR;
 uniform vec2 uRightEye;
@@ -210,7 +226,12 @@ uniform vec2 uMouthRadius;
 
 uniform float uBlinkL;
 uniform float uBlinkR;
+uniform float uEyeGazeX;
+uniform float uEyeGazeY;
 uniform float uJawOpen;
+uniform float uMouthPucker;
+uniform float uMouthFunnel;
+uniform float uMouthWide;
 uniform float uYaw;
 uniform float uPitch;
 uniform float uBrightness;
@@ -241,27 +262,51 @@ vec3 applyColorFilter(vec3 col, float filterId, float intensity) {
   return mix(col, clamp(target, 0.0, 1.0), intensity);
 }
 
+// Live iris/pupil gaze UV shift inside each eye socket (outer eyelids stay locked)
+vec2 applyEyeGazeUv(vec2 uv, vec2 eyeCenter, vec2 eyeR, float blinkAmount) {
+  if (abs(uEyeGazeX) < 0.01 && abs(uEyeGazeY) < 0.01) return uv;
+  vec2 d = (uv - eyeCenter) / max(vec2(0.01), eyeR * vec2(1.08, 1.12));
+  float dist = length(d);
+  if (dist >= 0.95) return uv;
+  float mask = (1.0 - smoothstep(0.32, 0.94, dist)) * (1.0 - smoothstep(0.2, 0.75, blinkAmount));
+  vec2 shift = vec2(uEyeGazeX * eyeR.x * 0.32, uEyeGazeY * eyeR.y * 0.28) * mask;
+  return clamp(uv - shift, 0.002, 0.998);
+}
+
+// Natural skin-matched eyelid blink avoiding dark eyebrow contamination
 vec4 sampleEyeBlink(vec4 base, vec2 eyeCenter, vec2 eyeR, float blinkAmount) {
   if (blinkAmount <= 0.02) return base;
-  vec2 d = (vPhotoUv - eyeCenter) / max(vec2(0.01), eyeR * vec2(1.18, 1.35));
+  vec2 d = (vPhotoUv - eyeCenter) / max(vec2(0.01), eyeR * vec2(1.20, 1.38));
   float dist = length(d);
-  float ovalMask = 1.0 - smoothstep(0.68, 1.05, dist);
+  float ovalMask = 1.0 - smoothstep(0.66, 1.04, dist);
   if (ovalMask <= 0.001) return base;
 
-  // Closing eyelid sweeps from upper edge (-1) downward across eye
-  float sweepY = mix(-1.1, 0.88, blinkAmount);
-  float lidCover = 1.0 - smoothstep(sweepY - 0.25, sweepY + 0.14, d.y);
+  // Closing eyelid sweeps naturally from upper lid downward with gentle arch
+  float archCurve = d.x * d.x * 0.14;
+  float sweepY = mix(-1.08, 0.88, blinkAmount) - archCurve;
+  float lidCover = 1.0 - smoothstep(sweepY - 0.22, sweepY + 0.14, d.y);
   float mask = ovalMask * lidCover;
 
-  // Sample skin tone from upper eyelid / brow ridge just above the eye
-  vec2 skinUv = clamp(vec2(vPhotoUv.x, eyeCenter.y - eyeR.y * 1.9), 0.005, 0.995);
-  vec3 lidColor = texture2D(uPhoto, skinUv).rgb * 0.95;
+  // Sample BOTH immediate upper eyelid skin and clean under-eye cheek skin; prefer brighter clean skin
+  vec2 aboveUv = clamp(vec2(vPhotoUv.x, eyeCenter.y - eyeR.y * 1.12), 0.005, 0.995);
+  vec2 belowUv = clamp(vec2(eyeCenter.x + (vPhotoUv.x - eyeCenter.x) * 0.4, eyeCenter.y + eyeR.y * 1.85), 0.005, 0.995);
+  vec3 aboveSkin = texture2D(uPhoto, aboveUv).rgb;
+  vec3 belowSkin = texture2D(uPhoto, belowUv).rgb;
+  float lAbove = dot(aboveSkin, vec3(0.299, 0.587, 0.114));
+  float lBelow = dot(belowSkin, vec3(0.299, 0.587, 0.114));
+  // If upper sample hits dark eyebrow hair, blend cleanly toward cheek skin tone
+  float browAvoid = smoothstep(0.03, 0.20, lBelow - lAbove);
+  vec3 cleanSkin = mix(aboveSkin, belowSkin, 0.35 + browAvoid * 0.60);
+
+  // Subtle 3D rounded eyelid shading (slightly warmer center highlight, soft crease shadow near top)
+  float lidDome = 0.92 + 0.09 * (1.0 - clamp(abs(d.y + 0.15), 0.0, 1.0));
+  vec3 lidColor = cleanSkin * lidDome;
 
   // Delicate curved lash line at the closing eyelid edge
-  float lt = (d.y - sweepY) * 5.2;
-  float lashLine = exp(-(lt * lt)) * ovalMask * smoothstep(0.18, 0.55, blinkAmount);
-  vec3 rgb = mix(base.rgb, lidColor, mask * 0.94);
-  rgb = mix(rgb, rgb * 0.24, lashLine * 0.72);
+  float lt = (d.y - sweepY) * 5.8;
+  float lashLine = exp(-(lt * lt)) * ovalMask * smoothstep(0.16, 0.55, blinkAmount);
+  vec3 rgb = mix(base.rgb, lidColor, mask * 0.95);
+  rgb = mix(rgb, cleanSkin * 0.28, lashLine * 0.68);
   return vec4(rgb, base.a);
 }
 
@@ -271,36 +316,121 @@ void main() {
   float boundsAlpha = edge.x * edge.y;
   if (boundsAlpha <= 0.001) discard;
 
-  vec4 tex = texture2D(uPhoto, clamp(vPhotoUv, 0.001, 0.999));
-  float alpha = uHasCutout > 0.5 ? tex.a * boundsAlpha : boundsAlpha;
-  if (alpha <= 0.01) discard;
+  // 1) True Anatomical Lip-Parting UV Remapping:
+  //    Parts the REAL upper and lower lips apart cleanly instead of stamping an oval on top of them!
+  vec2 sampleUv = vPhotoUv;
+  float apertureMask = 0.0;
+  float innerRimShadow = 0.0;
+  float mouthVy = 0.0;
+  float mouthNx = 0.0;
 
-  // Pixel-accurate left & right eyelid blinks
-  tex = sampleEyeBlink(tex, uLeftEye, uLeftEyeR, uBlinkL);
-  tex = sampleEyeBlink(tex, uRightEye, uRightEyeR, uBlinkR);
+  if (uJawOpen > 0.02) {
+    // Keep inner lip opening neatly tucked inside the real lip corners (never wider than the lips)
+    float widthMod = clamp(0.76 + uMouthWide * 0.10 - uMouthFunnel * 0.22 - uMouthPucker * 0.18, 0.48, 0.88);
+    float mouthHalfW = max(0.026, uMouthRadius.x * widthMod);
+    float nx = (vPhotoUv.x - uMouthCenter.x) / mouthHalfW;
+    mouthNx = nx;
 
-  // Pixel-accurate inner mouth cavity & subtle teeth highlight during speech
-  if (uJawOpen > 0.04) {
-    float openDrop = uJawOpen * max(0.016, uMouthRadius.y * 1.15);
-    vec2 mCenter = vec2(uMouthCenter.x, uMouthCenter.y + openDrop * 0.35);
-    vec2 mRad = vec2(max(0.025, uMouthRadius.x * 0.78), max(0.006, openDrop * 0.68));
-    vec2 md = (vPhotoUv - mCenter) / mRad;
-    float mDist = length(md);
-    float mouthMask = (1.0 - smoothstep(0.62, 1.0, mDist)) * smoothstep(0.04, 0.18, uJawOpen);
-    if (mouthMask > 0.001) {
-      vec3 cavity = vec3(0.11, 0.04, 0.045);
-      // Subtle upper teeth highlight ridge inside upper mouth opening
-      float teethBand = smoothstep(-0.85, -0.35, md.y) * (1.0 - smoothstep(-0.22, 0.1, md.y));
-      float teethW = 1.0 - smoothstep(0.35, 0.85, abs(md.x));
-      float teethMask = teethBand * teethW * smoothstep(0.16, 0.45, uJawOpen);
-      vec3 inner = mix(cavity, vec3(0.84, 0.80, 0.76), teethMask * 0.68);
-      tex.rgb = mix(tex.rgb, inner, mouthMask * 0.88);
+    float nxFade = 1.0 - smoothstep(0.84, 1.32, abs(nx));
+    if (nxFade > 0.001) {
+      float t = clamp(1.0 - nx * nx, 0.0, 1.0);
+      // Clean, tidy almond-oval lip arch that pinches smoothly into natural mouth corners
+      float arch = t * t;
+      float cupid = 0.08 * exp(-(nx * nx) * 14.0);
+      // Compact, natural conversational mouth span (~13.5%–17% of face half-height, never cavern-like)
+      float baseOpenSpan = min(uFaceRadius.y * 0.17, max(uFaceRadius.y * 0.135, uMouthRadius.x * 0.44));
+      float vowelHeightMod = 1.0 + uMouthFunnel * 0.14 - uMouthWide * 0.06;
+      float openTotal = uJawOpen * baseOpenSpan * vowelHeightMod;
+      // Upper lip stays nearly anchored; lower lip carries ~88% of the drop cleanly
+      float upperLift = openTotal * 0.12 * arch * (1.0 - cupid);
+      float lowerDrop = openTotal * 0.88 * arch;
+      float upperEdge = uMouthCenter.y - upperLift;
+      float lowerEdge = uMouthCenter.y + lowerDrop;
+
+      if (vPhotoUv.y < upperEdge) {
+        // Above opening: gentle upper-lip lift preserving cupid's bow
+        float distUp = upperEdge - vPhotoUv.y;
+        float upFade = 1.0 - smoothstep(0.0, max(0.024, uFaceRadius.y * 0.12), distUp);
+        sampleUv.y = vPhotoUv.y + upperLift * upFade * nxFade;
+        innerRimShadow = (1.0 - smoothstep(0.0, max(0.0035, openTotal * 0.24), distUp)) * arch * smoothstep(0.04, 0.18, uJawOpen);
+      } else if (vPhotoUv.y > lowerEdge) {
+        // Below opening: carry the REAL lower lip rigidly 1:1 (zero squishing!), then ease smoothly into chin skin
+        float distDn = vPhotoUv.y - lowerEdge;
+        float lowerLipBand = max(0.014, uFaceRadius.y * 0.075);
+        float dnFade = 1.0 - smoothstep(lowerLipBand, max(lowerLipBand + 0.042, uFaceRadius.y * 0.42), distDn);
+        sampleUv.y = vPhotoUv.y - lowerDrop * dnFade * nxFade;
+        innerRimShadow = (1.0 - smoothstep(0.0, max(0.004, openTotal * 0.25), distDn)) * arch * smoothstep(0.04, 0.18, uJawOpen);
+      } else {
+        // Inside the parted lip aperture
+        float span = max(0.0018, lowerEdge - upperEdge);
+        mouthVy = clamp((vPhotoUv.y - upperEdge) / span, 0.0, 1.0);
+        float aa = max(0.0015, openTotal * 0.09);
+        float inTop = smoothstep(upperEdge - aa, upperEdge + aa, vPhotoUv.y);
+        float inBot = 1.0 - smoothstep(lowerEdge - aa, lowerEdge + aa, vPhotoUv.y);
+        float inX = 1.0 - smoothstep(0.84, 1.0, abs(nx));
+        apertureMask = inTop * inBot * inX * smoothstep(0.02, 0.09, uJawOpen);
+      }
     }
   }
 
+  // 2) Live Eye Gaze UV shift (moves irises naturally inside eye sockets)
+  sampleUv = applyEyeGazeUv(sampleUv, uLeftEye, uLeftEyeR, uBlinkL);
+  sampleUv = applyEyeGazeUv(sampleUv, uRightEye, uRightEyeR, uBlinkR);
+
+  vec4 tex = texture2D(uPhoto, clamp(sampleUv, 0.001, 0.999));
+  float alpha = uHasCutout > 0.5 ? tex.a * boundsAlpha : boundsAlpha;
+  if (alpha <= 0.01) discard;
+
+  // Soft anatomical lip-crease ambient occlusion along parted lip rims
+  if (innerRimShadow > 0.001) {
+    tex.rgb = mix(tex.rgb, tex.rgb * vec3(0.78, 0.68, 0.68), innerRimShadow * 0.36);
+  }
+
+  // 3) Clean, Restrained Oral Cavity + Subtle Recessed Upper Teeth inside the parted lips
+  if (apertureMask > 0.001) {
+    vec2 skinRefUv = clamp(vec2(uMouthCenter.x, uMouthCenter.y - uMouthRadius.y * 2.1), 0.01, 0.99);
+    vec2 lipRefUv = clamp(vec2(uMouthCenter.x, uMouthCenter.y + uMouthRadius.y * 0.38), 0.01, 0.99);
+    vec3 skinRef = texture2D(uPhoto, skinRefUv).rgb;
+    vec3 lipRef = texture2D(uPhoto, lipRefUv).rgb;
+    float faceLuma = clamp(dot(skinRef, vec3(0.299, 0.587, 0.114)), 0.24, 0.88);
+
+    // Clean, deep oral cavity matched to photo exposure + natural corner shadowing
+    float cornerDepth = 1.0 - 0.60 * clamp(mouthNx * mouthNx, 0.0, 1.0);
+    vec3 deepCavity = vec3(0.055, 0.016, 0.020) * (0.52 + 0.50 * faceLuma);
+    // Very subtle dark warm interior depth near lower center only on clearer vowels (never bright pink)
+    float tongueY = smoothstep(0.62, 0.94, mouthVy);
+    float tongueX = 1.0 - smoothstep(0.22, 0.68, abs(mouthNx));
+    vec3 tongueCol = mix(deepCavity, lipRef * vec3(0.36, 0.22, 0.24), 0.45);
+    vec3 cavity = mix(deepCavity, tongueCol, tongueY * tongueX * smoothstep(0.35, 0.72, uJawOpen));
+
+    // Subtle, tidy recessed upper teeth tucked right behind the upper lip edge
+    float teethVy = mouthVy + mouthNx * mouthNx * 0.10;
+    float teethTop = smoothstep(0.04, 0.17, teethVy);
+    float teethBot = 1.0 - smoothstep(0.24, 0.37, teethVy);
+    float teethX = 1.0 - smoothstep(0.34, 0.68, abs(mouthNx));
+    float teethMask = teethTop * teethBot * teethX * smoothstep(0.14, 0.36, uJawOpen);
+    // Soft upper-lip cast shadow & natural photo-matched tooth luminance (never stark white)
+    float upperCastShadow = 0.56 + 0.44 * smoothstep(0.05, 0.28, mouthVy);
+    float incisorShade = 0.95 + 0.05 * cos(mouthNx * 16.0);
+    vec3 teethBase = mix(vec3(0.86, 0.83, 0.78), skinRef * 0.65 + vec3(0.35), 0.30);
+    vec3 teethCol = teethBase * clamp(faceLuma * 1.04, 0.38, 0.82) * upperCastShadow * (0.62 + 0.38 * cornerDepth) * incisorShade;
+
+    vec3 inner = mix(cavity, teethCol, teethMask * 0.74);
+
+    // Seamless vermilion inner-lip edge blend for an orderly, natural outline
+    float edgeLip = (1.0 - smoothstep(0.0, 0.14, mouthVy)) + smoothstep(0.84, 1.0, mouthVy);
+    inner = mix(inner, lipRef * 0.52, clamp(edgeLip, 0.0, 1.0) * 0.52);
+
+    tex.rgb = mix(tex.rgb, inner, apertureMask * 0.95);
+  }
+
+  // 4) Natural skin-matched left & right eyelid blinks
+  tex = sampleEyeBlink(tex, uLeftEye, uLeftEyeR, uBlinkL);
+  tex = sampleEyeBlink(tex, uRightEye, uRightEyeR, uBlinkR);
+
   // Subtle 3D directional studio relighting reacting to head yaw/pitch
-  float relight = ((vPhotoUv.x - 0.5) * uYaw * 0.22 - (vPhotoUv.y - 0.42) * uPitch * 0.16);
-  vec3 col = tex.rgb * (1.0 + clamp(relight, -0.06, 0.06));
+  float relight = ((vPhotoUv.x - 0.5) * uYaw * 0.24 - (vPhotoUv.y - 0.42) * uPitch * 0.18);
+  vec3 col = tex.rgb * (1.0 + clamp(relight, -0.065, 0.065));
 
   // Studio brightness & warmth
   col *= 1.0 + uBrightness * 0.008;
@@ -309,8 +439,10 @@ void main() {
 
   // Match active modern color grading filter
   col = applyColorFilter(clamp(col, 0.0, 1.0), uColorFilter, clamp(uFilterIntensity * 0.01, 0.0, 1.0));
+  vec3 finalCol = clamp(col, 0.0, 1.0);
 
-  gl_FragColor = vec4(clamp(col, 0.0, 1.0), alpha);
+  // Premultiplied alpha output for rock-solid WebGL -> Canvas 2D drawImage on Android WebView
+  gl_FragColor = vec4(finalCol * alpha, alpha);
 }
 `;
 
@@ -391,10 +523,14 @@ export class PhotoAvatarRenderer {
         alpha: true,
         antialias: true,
         preserveDrawingBuffer: true,
-        premultipliedAlpha: false,
+        premultipliedAlpha: true,
       });
       if (gl) {
         this.gl = gl;
+        this.canvas.addEventListener('webglcontextlost', (e) => {
+          e.preventDefault();
+          this.switchToFallback2D();
+        });
         this.initGl(gl);
       } else {
         this.ctx2d = this.canvas.getContext('2d');
@@ -405,17 +541,26 @@ export class PhotoAvatarRenderer {
     }
   }
 
+  private switchToFallback2D() {
+    this.gl = null;
+    this.bgProgram = null;
+    this.avatarProgram = null;
+    this.photoTex = null;
+    this.bgTex = null;
+    if (typeof document === 'undefined') return;
+    const fallbackCanvas = document.createElement('canvas');
+    fallbackCanvas.width = this.canvas?.width || 640;
+    fallbackCanvas.height = this.canvas?.height || 480;
+    this.canvas = fallbackCanvas;
+    this.ctx2d = fallbackCanvas.getContext('2d');
+  }
+
   private initGl(gl: WebGLRenderingContext) {
     this.bgProgram = createProgram(gl, BG_VERT_SHADER, BG_FRAG_SHADER);
     this.avatarProgram = createProgram(gl, AVATAR_VERT_SHADER, AVATAR_FRAG_SHADER);
     if (!this.bgProgram || !this.avatarProgram) {
       console.warn('[PhotoAvatarRenderer] WebGL shader link failed; falling back to fresh Canvas 2D');
-      this.gl = null;
-      const fallbackCanvas = document.createElement('canvas');
-      fallbackCanvas.width = this.canvas.width;
-      fallbackCanvas.height = this.canvas.height;
-      this.canvas = fallbackCanvas;
-      this.ctx2d = fallbackCanvas.getContext('2d');
+      this.switchToFallback2D();
       return;
     }
 
@@ -496,11 +641,16 @@ export class PhotoAvatarRenderer {
       'uTranslate',
       'uBreath',
       'uJawOpen',
+      'uMouthPucker',
+      'uMouthFunnel',
+      'uMouthWide',
       'uSmile',
       'uBrowUp',
       'uBrowDown',
       'uBlinkL',
       'uBlinkR',
+      'uEyeGazeX',
+      'uEyeGazeY',
       'uBrightness',
       'uWarmth',
       'uColorFilter',
@@ -538,15 +688,20 @@ export class PhotoAvatarRenderer {
     this.photoLoaded = Boolean((img.naturalWidth || img.width) > 0);
 
     const gl = this.gl;
-    if (gl && this.photoTex && this.photoLoaded) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    if (gl && !gl.isContextLost() && this.photoTex && this.photoLoaded) {
+      try {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      } catch {
+        this.switchToFallback2D();
+      }
     }
   }
 
@@ -563,7 +718,10 @@ export class PhotoAvatarRenderer {
     }
 
     const gl = this.gl;
-    if (!gl || !this.bgProgram || !this.avatarProgram || !this.photoTex) {
+    if (!gl || gl.isContextLost() || !this.bgProgram || !this.avatarProgram || !this.photoTex) {
+      if (gl && gl.isContextLost()) {
+        this.switchToFallback2D();
+      }
       return this.renderFallback2D(params);
     }
 
@@ -635,9 +793,9 @@ export class PhotoAvatarRenderer {
       }
     }
 
-    // 2) Draw 2.5D animated portrait mesh pass
+    // 2) Draw 2.5D animated portrait mesh pass (premultiplied alpha blend)
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.avatarProgram);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.meshUvBuf);
@@ -696,11 +854,16 @@ export class PhotoAvatarRenderer {
     gl.uniform2f(this.avatarLocs['uTranslate'], r.tx, r.ty);
     gl.uniform1f(this.avatarLocs['uBreath'], params.breath);
     gl.uniform1f(this.avatarLocs['uJawOpen'], r.jawOpen);
+    gl.uniform1f(this.avatarLocs['uMouthPucker'], r.mouthPucker);
+    gl.uniform1f(this.avatarLocs['uMouthFunnel'], r.mouthFunnel);
+    gl.uniform1f(this.avatarLocs['uMouthWide'], r.mouthWide);
     gl.uniform1f(this.avatarLocs['uSmile'], r.smile);
     gl.uniform1f(this.avatarLocs['uBrowUp'], r.browUp);
     gl.uniform1f(this.avatarLocs['uBrowDown'], r.browDown);
     gl.uniform1f(this.avatarLocs['uBlinkL'], r.blinkLeft);
     gl.uniform1f(this.avatarLocs['uBlinkR'], r.blinkRight);
+    gl.uniform1f(this.avatarLocs['uEyeGazeX'], r.eyeGazeX);
+    gl.uniform1f(this.avatarLocs['uEyeGazeY'], r.eyeGazeY);
 
     gl.uniform1f(this.avatarLocs['uBrightness'], b.brightness);
     gl.uniform1f(this.avatarLocs['uWarmth'], b.warmth);
@@ -722,21 +885,125 @@ export class PhotoAvatarRenderer {
     const h = this.canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    if (params.bgMode !== 'transparent') {
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.4, w * 0.05, w * 0.5, h * 0.5, w * 0.72);
-      grad.addColorStop(0, '#22201E');
-      grad.addColorStop(1, '#090B0E');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+    const effectiveBgTransparent =
+      params.bgMode === 'transparent' ||
+      (params.bgMode === 'virtual-bg' && params.virtualBgMode === 'transparent');
+
+    if (!effectiveBgTransparent) {
+      const useBgImg =
+        params.bgMode === 'virtual-bg' &&
+        params.bgImage &&
+        params.bgImage.complete &&
+        params.bgImage.naturalWidth > 0;
+      if (useBgImg && params.bgImage) {
+        const bgW = params.bgImage.naturalWidth;
+        const bgH = params.bgImage.naturalHeight;
+        const bgScale = Math.max(w / Math.max(1, bgW), h / Math.max(1, bgH));
+        const bdw = bgW * bgScale;
+        const bdh = bgH * bgScale;
+        ctx.drawImage(params.bgImage, (w - bdw) / 2, (h - bdh) / 2, bdw, bdh);
+      } else {
+        const grad = ctx.createRadialGradient(w * 0.5, h * 0.4, w * 0.05, w * 0.5, h * 0.5, w * 0.72);
+        grad.addColorStop(0, '#272320');
+        grad.addColorStop(0.55, '#13151A');
+        grad.addColorStop(1, '#090B0E');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
     }
 
-    const scale = Math.max(w / Math.max(1, img.naturalWidth), h / Math.max(1, img.naturalHeight)) * 1.05;
-    const dw = img.naturalWidth * scale;
-    const dh = img.naturalHeight * scale;
+    const imgW = Math.max(1, img.naturalWidth || img.width);
+    const imgH = Math.max(1, img.naturalHeight || img.height);
+    const scale = this.hasCutoutAlpha
+      ? Math.min(w / imgW, h / imgH) * 1.02
+      : Math.max(w / imgW, h / imgH) * 1.06;
+    const dw = imgW * scale;
+    const dh = imgH * scale;
+
+    const a = this.anchors;
+    const r = params.rig;
+
     ctx.save();
-    ctx.translate(w * 0.5 + params.rig.tx * w * 0.5, h * 0.5 + (params.rig.ty - params.breath) * h * 0.5);
-    ctx.rotate(params.rig.roll * 0.65);
-    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    ctx.translate(
+      w * 0.5 + (r.tx + r.yaw * 0.08) * w * 0.45,
+      h * 0.5 + (r.ty + r.pitch * 0.08 - params.breath) * h * 0.45
+    );
+    ctx.rotate(r.roll * 0.65);
+
+    const left = -dw / 2;
+    const top = -dh / 2;
+
+    // Base portrait
+    ctx.drawImage(img, left, top, dw, dh);
+
+    // Restrained anatomical lip-parting in 2D fallback (lower lip drops intact below dark cavity)
+    if (r.jawOpen > 0.03) {
+      const mx = left + a.mouthX * dw;
+      const my = top + a.mouthY * dh;
+      const widthMod = Math.max(0.48, Math.min(0.88, 0.76 + r.mouthWide * 0.10 - r.mouthFunnel * 0.22 - r.mouthPucker * 0.18));
+      const mrx = Math.max(8, a.mouthRx * dw * widthMod);
+      const baseSpanPx = Math.min(a.faceRy * dh * 0.17, Math.max(a.faceRy * dh * 0.135, a.mouthRx * dw * 0.44));
+      const openDropPx = Math.max(2, r.jawOpen * baseSpanPx);
+
+      const cavRy = Math.max(1.8, openDropPx * 0.56);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(mx - mrx, my);
+      ctx.quadraticCurveTo(mx, my - cavRy * 0.24, mx + mrx, my);
+      ctx.quadraticCurveTo(mx, my + cavRy * 1.4, mx - mrx, my);
+      ctx.closePath();
+      ctx.fillStyle = '#160608';
+      ctx.fill();
+      ctx.clip();
+
+      if (r.jawOpen > 0.14) {
+        ctx.fillStyle = 'rgba(206, 198, 186, 0.72)';
+        ctx.beginPath();
+        ctx.ellipse(mx, my + cavRy * 0.10, mrx * 0.48, Math.max(1.4, cavRy * 0.24), 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      const jawW = Math.max(mrx * 2.4, a.faceRx * dw * 1.1);
+      const jawH = Math.max(openDropPx * 2.5, (a.chinY - a.mouthY + 0.05) * dh);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(mx - jawW * 0.55, my + openDropPx * 0.15);
+      ctx.quadraticCurveTo(mx, my + cavRy * 1.38, mx + jawW * 0.55, my + openDropPx * 0.15);
+      ctx.lineTo(mx + jawW * 0.55, my + jawH + openDropPx);
+      ctx.lineTo(mx - jawW * 0.55, my + jawH + openDropPx);
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(img, left, top + openDropPx * 0.85, dw, dh);
+      ctx.restore();
+    }
+
+    // Animated eyelid blinks
+    const drawBlink2D = (exNorm: number, eyNorm: number, rxNorm: number, ryNorm: number, amt: number) => {
+      if (amt <= 0.05) return;
+      const ex = left + exNorm * dw;
+      const ey = top + eyNorm * dh;
+      const erx = Math.max(6, rxNorm * dw * 1.15);
+      const ery = Math.max(4, ryNorm * dh * 1.32);
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(ex, ey, erx, ery, 0, 0, Math.PI * 2);
+      ctx.clip();
+      const lidBottom = ey - ery + ery * 2 * Math.min(1, amt);
+      ctx.fillStyle = 'rgba(186, 146, 122, 0.85)';
+      ctx.fillRect(ex - erx - 2, ey - ery - 2, erx * 2 + 4, Math.max(0, lidBottom - (ey - ery) + 2));
+      ctx.strokeStyle = 'rgba(32, 24, 22, 0.78)';
+      ctx.lineWidth = Math.max(1.4, ery * 0.24);
+      ctx.beginPath();
+      ctx.moveTo(ex - erx * 0.9, lidBottom);
+      ctx.quadraticCurveTo(ex, lidBottom + ery * 0.22, ex + erx * 0.9, lidBottom);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    drawBlink2D(a.leftEyeX, a.leftEyeY, a.leftEyeRx, a.leftEyeRy, r.blinkLeft);
+    drawBlink2D(a.rightEyeX, a.rightEyeY, a.rightEyeRx, a.rightEyeRy, r.blinkRight);
+
     ctx.restore();
     return true;
   }
@@ -749,8 +1016,7 @@ export class PhotoAvatarRenderer {
     const w = this.canvas.width;
     const h = this.canvas.height;
     const gl = this.gl;
-    if (gl && this.bgProgram && this.bgQuadBuf) {
-      // Draw cleanly via a temporary 2D overlay canvas copy onto WebGL or simple 2D fallback
+    if (gl && !gl.isContextLost() && this.bgProgram && this.bgQuadBuf) {
       const tmp = document.createElement('canvas');
       tmp.width = w;
       tmp.height = h;
@@ -759,6 +1025,8 @@ export class PhotoAvatarRenderer {
         drawPlaceholderCard(tctx, w, h, message);
         if (this.bgTex) {
           gl.viewport(0, 0, w, h);
+          gl.clearColor(0.035, 0.043, 0.055, 1.0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
           gl.disable(gl.BLEND);
           gl.useProgram(this.bgProgram);
           gl.bindBuffer(gl.ARRAY_BUFFER, this.bgQuadBuf);
@@ -775,11 +1043,17 @@ export class PhotoAvatarRenderer {
           gl.uniform2f(this.bgLocs['uBgTexel'], 1 / w, 1 / h);
           gl.uniform1f(this.bgLocs['uBgBlur'], 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          if (this.bgAttrPos >= 0) {
+            gl.disableVertexAttribArray(this.bgAttrPos);
+          }
         }
       }
       return this.canvas;
     }
 
+    if (gl && gl.isContextLost()) {
+      this.switchToFallback2D();
+    }
     const ctx = this.ctx2d;
     if (ctx) {
       drawPlaceholderCard(ctx, w, h, message);

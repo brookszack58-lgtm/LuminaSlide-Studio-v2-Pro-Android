@@ -824,16 +824,22 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[9px] font-semibold backdrop-blur-sm border ${
-                            aiStatus.photoAvatarTrackingFace
-                              ? 'bg-[#10B981]/25 text-[#6EE7B7] border-[#10B981]/50'
-                              : 'bg-black/70 text-[#CBD5E1] border-white/20'
+                            aiStatus.photoAvatarDemoActive
+                              ? 'bg-[#A78BFA]/30 text-[#DDD6FE] border-[#A78BFA]/60'
+                              : aiStatus.photoAvatarTrackingFace || aiStatus.photoAvatarVoiceLevel > 0.04
+                                ? 'bg-[#10B981]/25 text-[#6EE7B7] border-[#10B981]/50'
+                                : 'bg-black/70 text-[#CBD5E1] border-white/20'
                           }`}
                         >
-                          {aiStatus.photoAvatarTrackingFace
-                            ? 'Rastreando gestos'
-                            : aiStatus.photoAvatarStatus === 'preparing'
-                              ? 'Preparando IA…'
-                              : 'Modo respiración / voz'}
+                          {aiStatus.photoAvatarDemoActive
+                            ? 'Probando boca y gestos'
+                            : aiStatus.photoAvatarTrackingFace
+                              ? 'Rastreando gestos + voz'
+                              : aiStatus.photoAvatarVoiceLevel > 0.04
+                                ? 'Boca activa por voz'
+                                : aiStatus.photoAvatarStatus === 'preparing'
+                                  ? 'Ajustando rostro IA…'
+                                  : 'Voz y respiración activos'}
                         </span>
                       </>
                     ) : (
@@ -885,6 +891,41 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                         Beauty IA
                       </span>
                     </>
+                  )}
+                  {avatarEnabled && Boolean(avatar.photoDataUrl) && (
+                    <div className="absolute bottom-2 inset-x-2 flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-black/65 border border-white/15 backdrop-blur-sm">
+                        <Mic className="w-3 h-3 text-[#6EE7B7] shrink-0" />
+                        <div className="w-14 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#10B981] to-[#F3CF86] transition-[width] duration-75"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (aiStatus.photoAvatarDemoActive
+                                    ? 0.72
+                                    : aiStatus.photoAvatarVoiceLevel) * 100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        id="btn-avatar-preview-test"
+                        type="button"
+                        onClick={() => aiCameraEngine.triggerDemoSpeech(4200)}
+                        className={`h-6 px-2.5 rounded-lg text-[10px] font-semibold inline-flex items-center gap-1 border backdrop-blur-sm transition ${
+                          aiStatus.photoAvatarDemoActive
+                            ? 'bg-[#A78BFA] text-[#090B0E] border-[#A78BFA]'
+                            : 'bg-black/75 text-[#F3CF86] border-[#D4A853]/55 hover:bg-[#D4A853]/20'
+                        }`}
+                      >
+                        <Play className="w-2.5 h-2.5" />
+                        {aiStatus.photoAvatarDemoActive ? 'Detener' : 'Probar boca'}
+                      </button>
+                    </div>
                   )}
                 </>
               )}
@@ -1871,7 +1912,37 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                 </button>
               </div>
 
-              {avatar.enabled && !cameraActive && (
+              {avatar.enabled && Boolean(avatar.photoDataUrl) && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    id="btn-avatar-test-speech"
+                    type="button"
+                    onClick={() => aiCameraEngine.triggerDemoSpeech(4200)}
+                    className={`flex-1 h-8 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border transition ${
+                      aiStatus.photoAvatarDemoActive
+                        ? 'bg-[#A78BFA] text-[#090B0E] border-[#A78BFA]'
+                        : 'bg-[#181C24] hover:bg-[#232A38] text-[#F3CF86] border-[#D4A853]/50'
+                    }`}
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {aiStatus.photoAvatarDemoActive ? 'Detener prueba' : 'Probar boca y gestos'}
+                  </button>
+                  {!cameraActive && (
+                    <button
+                      id="btn-avatar-start-hidden-cam"
+                      type="button"
+                      disabled={cameraLoading}
+                      onClick={onToggleCamera}
+                      className="flex-1 h-8 rounded-lg bg-[#D4A853] hover:bg-[#E3BA68] text-[#090B0E] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      {cameraLoading ? 'Iniciando...' : 'Cámara oculta'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {avatar.enabled && !avatar.photoDataUrl && !cameraActive && (
                 <button
                   id="btn-avatar-start-hidden-cam"
                   type="button"
@@ -1884,6 +1955,12 @@ export const CameraBeautyPopover: React.FC<CameraBeautyPopoverProps> = ({
                     ? 'Iniciando seguimiento...'
                     : 'Activar cámara oculta para rastrear gestos'}
                 </button>
+              )}
+
+              {avatar.enabled && (
+                <p className="text-[9.5px] text-[#94A3B8] leading-snug">
+                  Al hablar por el micrófono, tu Avatar mueve la boca automáticamente incluso sin cámara. Con cámara oculta también sigue cabeza y parpadeos.
+                </p>
               )}
             </div>
 

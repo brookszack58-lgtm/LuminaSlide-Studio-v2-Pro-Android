@@ -3,6 +3,9 @@ import {
   FilesetResolver,
   ImageSegmenter,
 } from '@mediapipe/tasks-vision';
+import { installMediaPipeLogRouter } from '../utils/consoleFilter';
+
+installMediaPipeLogRouter();
 import {
   DEFAULT_AUTO_FRAME_STATE,
   computeAutoFrameTarget,
@@ -19,7 +22,10 @@ import { PhotoAvatarRenderer } from '../utils/photoAvatarRenderer';
 import {
   DEFAULT_AVATAR_NEUTRAL_POSE,
   DEFAULT_AVATAR_RIG_STATE,
+  DEFAULT_PHOTO_FACE_ANCHORS,
+  computeDemoSpeechRig,
   computeIdleAvatarMotion,
+  computeVoiceJawOpen,
   extractAvatarRigFromMediaPipe,
   extractPhotoFaceAnchors,
   extractRawNeutralPose,
@@ -42,6 +48,8 @@ export interface AICameraStatusSnapshot {
   photoAvatarHasFaceRig: boolean;
   photoAvatarHasCutout: boolean;
   photoAvatarTrackingFace: boolean;
+  photoAvatarDemoActive: boolean;
+  photoAvatarVoiceLevel: number;
 }
 
 const LOCAL_MEDIAPIPE_WASM_URL = './mediapipe/wasm';
@@ -155,6 +163,7 @@ class AICameraStudioEngine {
   private avatarMissedFrames = 0;
   private lastAvatarStepAt = 0;
   private voiceLevel = 0;
+  private voiceFormant = 0.5;
 
   private faceMaskCanvas: HTMLCanvasElement;
   private faceMaskCtx: CanvasRenderingContext2D | null;
@@ -187,6 +196,10 @@ class AICameraStudioEngine {
   private slowFrameStreak = 0;
   private avgFrameMs = 0;
 
+  private demoSpeechStartAt = 0;
+  private demoSpeechUntil = 0;
+  private lastVoiceEmitAt = 0;
+
   private listeners = new Set<(snap: AICameraStatusSnapshot) => void>();
 
   public setBatterySaver(enabled: boolean) {
@@ -197,8 +210,46 @@ class AICameraStudioEngine {
     }
   }
 
-  public setVoiceLevel(level: number) {
-    this.voiceLevel = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+  public setVoiceLevel(level: number, formant?: number) {
+    const next = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+    const prev = this.voiceLevel;
+    this.voiceLevel = next;
+    if (next === 0) {
+      this.voiceFormant = 0.5;
+    } else if (typeof formant === 'number' && Number.isFinite(formant)) {
+      this.voiceFormant = Math.max(0, Math.min(1, formant));
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (
+      (next === 0 && prev > 0) ||
+      (Math.abs(next - prev) >= 0.04 && now - this.lastVoiceEmitAt >= 90)
+    ) {
+      this.lastVoiceEmitAt = now;
+      this.emitStatus();
+    }
+  }
+
+  public getVoiceLevel(): number {
+    return this.voiceLevel;
+  }
+
+  public triggerDemoSpeech(durationMs = 4200) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.demoSpeechUntil > now) {
+      this.demoSpeechUntil = 0;
+      this.emitStatus();
+      return;
+    }
+    this.demoSpeechStartAt = now;
+    this.demoSpeechUntil = now + Math.max(1500, durationMs);
+    this.emitStatus();
+  }
+
+  public stopDemoSpeech() {
+    if (this.demoSpeechUntil > 0) {
+      this.demoSpeechUntil = 0;
+      this.emitStatus();
+    }
   }
 
   public recenterPhotoAvatar() {
@@ -234,6 +285,7 @@ class AICameraStudioEngine {
   }
 
   public getStatus(): AICameraStatusSnapshot {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return {
       webglReady: Boolean(this.renderer?.isSupported()),
       faceMeshStatus: this.faceMeshStatus,
@@ -245,6 +297,8 @@ class AICameraStudioEngine {
       photoAvatarHasFaceRig: this.photoAvatarHasFaceRig,
       photoAvatarHasCutout: this.photoAvatarHasCutout,
       photoAvatarTrackingFace: this.photoAvatarTrackingFace,
+      photoAvatarDemoActive: this.demoSpeechUntil > now,
+      photoAvatarVoiceLevel: Math.round(this.voiceLevel * 100) / 100,
     };
   }
 
@@ -872,14 +926,27 @@ class AICameraStudioEngine {
         return floats[my * maskW + mx] ?? 0;
       };
       const fc = faceCenter ?? { x: 0.5, y: 0.42 };
-      const faceConf = sampleAt(fc.x, fc.y);
+      const faceConf =
+        (sampleAt(fc.x, fc.y) +
+          sampleAt(fc.x - 0.05, fc.y) +
+          sampleAt(fc.x + 0.05, fc.y) +
+          sampleAt(fc.x, fc.y - 0.05) +
+          sampleAt(fc.x, fc.y + 0.05)) /
+        5;
       const cornerConf =
         (sampleAt(0.04, 0.04) +
           sampleAt(0.96, 0.04) +
           sampleAt(0.04, 0.96) +
           sampleAt(0.96, 0.96)) /
         4;
-      const invertMask = faceConf < 0.25 && cornerConf > 0.65;
+      const invertMask = faceConf < cornerConf - 0.12 || (faceConf < 0.35 && cornerConf > 0.55);
+      const effectiveFaceConf = invertMask ? 1 - faceConf : faceConf;
+
+      // Safety guard: never accept a cutout that erases the person's face!
+      if (effectiveFaceConf < 0.45) {
+        result.close();
+        return null;
+      }
 
       const imgData = ctx.getImageData(0, 0, w, h);
       const pixels = imgData.data;
@@ -891,8 +958,8 @@ class AICameraStudioEngine {
           const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
           const rawConf = floats[my * maskW + mx] ?? 0;
           const conf = invertMask ? 1 - rawConf : rawConf;
-          // Smooth threshold edge (0.35..0.68) for clean cutout halo
-          const alpha = Math.max(0, Math.min(1, (conf - 0.35) / 0.33));
+          // Smooth threshold edge (0.32..0.66) for clean cutout halo
+          const alpha = Math.max(0, Math.min(1, (conf - 0.32) / 0.34));
           if (alpha > 0.35) opaqueCount++;
           const idx = (y * w + x) * 4;
           pixels[idx + 3] = Math.round(pixels[idx + 3] * alpha);
@@ -900,7 +967,8 @@ class AICameraStudioEngine {
       }
 
       result.close();
-      if (opaqueCount / (w * h) < 0.05) {
+      const coverage = opaqueCount / (w * h);
+      if (coverage < 0.08 || coverage > 0.98) {
         return null;
       }
 
@@ -993,6 +1061,33 @@ class AICameraStudioEngine {
     });
   }
 
+  private withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(fallback);
+        }
+      }, timeoutMs);
+      promise
+        .then((val) => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            resolve(val);
+          }
+        })
+        .catch(() => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            resolve(fallback);
+          }
+        });
+    });
+  }
+
   public async preparePhotoAvatar(
     photoDataUrl: string | null,
     removePhotoBg: boolean
@@ -1004,6 +1099,7 @@ class AICameraStudioEngine {
       this.photoAvatarHasFaceRig = false;
       this.photoAvatarHasCutout = false;
       this.photoAvatarTrackingFace = false;
+      this.demoSpeechUntil = 0;
       renderer.clearPhoto();
       this.emitStatus();
       return;
@@ -1031,17 +1127,33 @@ class AICameraStudioEngine {
           return;
         }
 
-        const landmarks = await this.detectStillPhotoFaceLandmarks(img);
+        // Show the uploaded photo IMMEDIATELY with default portrait anchors (never black/stalled)
+        renderer.setPhoto(img, { ...DEFAULT_PHOTO_FACE_ANCHORS }, false);
+        this.emitStatus();
+
+        // Refine facial anchors asynchronously with a safety timeout
+        const landmarks = await this.withTimeout(
+          this.detectStillPhotoFaceLandmarks(img),
+          6500,
+          null
+        );
         if (this.photoAvatarKey !== key) return;
         const anchors: PhotoFaceAnchors = extractPhotoFaceAnchors(landmarks);
+        renderer.setPhoto(img, anchors, false);
+        this.photoAvatarHasFaceRig = anchors.detected;
+        this.emitStatus();
 
         let finalImg: HTMLImageElement = img;
         let hasCutout = false;
         if (removePhotoBg) {
-          const cutoutUrl = await this.segmentStillImageToCutout(img, {
-            x: anchors.cx,
-            y: anchors.cy,
-          });
+          const cutoutUrl = await this.withTimeout(
+            this.segmentStillImageToCutout(img, {
+              x: anchors.cx,
+              y: anchors.cy,
+            }),
+            6500,
+            null
+          );
           if (this.photoAvatarKey !== key) return;
           if (cutoutUrl) {
             const cutoutImg = await this.loadHtmlImage(cutoutUrl);
@@ -1061,7 +1173,8 @@ class AICameraStudioEngine {
         this.emitStatus();
       } catch {
         if (this.photoAvatarKey === key) {
-          this.photoAvatarStatus = 'error';
+          // If the raw photo already loaded into the renderer, keep it usable instead of failing blank
+          this.photoAvatarStatus = renderer.hasPhoto() ? 'ready' : 'error';
           this.emitStatus();
         }
       } finally {
@@ -1112,7 +1225,20 @@ class AICameraStudioEngine {
     }
 
     const minFaceInterval = this.batterySaver ? 90 : 48;
-    if (
+    const voiceJaw = computeVoiceJawOpen(this.voiceLevel);
+    const voiceFunnel =
+      voiceJaw > 0.08 ? Math.min(0.85, (1 - this.voiceFormant) * voiceJaw * 0.85) : 0;
+    const voiceWide =
+      voiceJaw > 0.08 ? Math.min(0.85, this.voiceFormant * voiceJaw * 0.75) : 0;
+    const demoActive = this.demoSpeechUntil > now;
+    if (this.demoSpeechUntil > 0 && !demoActive) {
+      this.demoSpeechUntil = 0;
+      this.emitStatus();
+    }
+
+    if (demoActive) {
+      this.avatarRigTarget = computeDemoSpeechRig((now - this.demoSpeechStartAt) / 1000);
+    } else if (
       video &&
       video.readyState >= 2 &&
       video.videoWidth > 0 &&
@@ -1154,6 +1280,7 @@ class AICameraStudioEngine {
             blendshapes,
             mirror: config.mirror,
             voiceLevel: this.voiceLevel,
+            voiceFormant: this.voiceFormant,
             neutral: this.photoAvatarNeutral,
             headMobility: av.headMobility,
             expressionStrength: av.expressionStrength,
@@ -1167,7 +1294,10 @@ class AICameraStudioEngine {
           if (this.avatarMissedFrames >= 8) {
             this.avatarRigTarget = {
               ...DEFAULT_AVATAR_RIG_STATE,
-              jawOpen: Math.max(0, Math.min(1, this.voiceLevel * 0.85)),
+              jawOpen: voiceJaw,
+              mouthPucker: voiceFunnel * 0.55,
+              mouthFunnel: voiceFunnel,
+              mouthWide: voiceWide,
             };
           }
         }
@@ -1181,30 +1311,44 @@ class AICameraStudioEngine {
       }
       this.avatarRigTarget = {
         ...DEFAULT_AVATAR_RIG_STATE,
-        jawOpen: Math.max(0, Math.min(1, this.voiceLevel * 0.85)),
+        jawOpen: voiceJaw,
+        mouthPucker: voiceFunnel * 0.55,
+        mouthFunnel: voiceFunnel,
+        mouthWide: voiceWide,
       };
     } else {
-      // Keep microphone lip-sync ultra responsive between face-detect intervals
+      // Keep microphone lip-sync & vowel shaping ultra responsive between face-detect intervals
       this.avatarRigTarget = {
         ...this.avatarRigTarget,
-        jawOpen: Math.max(this.avatarRigTarget.jawOpen, Math.min(1, this.voiceLevel * 0.85)),
+        jawOpen: Math.max(this.avatarRigTarget.jawOpen, voiceJaw),
+        mouthFunnel: Math.max(this.avatarRigTarget.mouthFunnel, voiceFunnel),
+        mouthWide: Math.max(this.avatarRigTarget.mouthWide, voiceWide),
       };
     }
 
-    const idle = computeIdleAvatarMotion(now / 1000, this.photoAvatarTrackingFace, av.idleAlive);
+    const idle = computeIdleAvatarMotion(
+      now / 1000,
+      this.photoAvatarTrackingFace || demoActive,
+      av.idleAlive
+    );
+    const hasLiveOrDemo = this.photoAvatarTrackingFace || demoActive;
     const targetWithIdle: AvatarRigState = {
       ...this.avatarRigTarget,
-      yaw: this.avatarRigTarget.yaw + (this.photoAvatarTrackingFace ? 0 : idle.swayYaw),
-      pitch: this.avatarRigTarget.pitch + (this.photoAvatarTrackingFace ? 0 : idle.swayPitch),
+      yaw: this.avatarRigTarget.yaw + (hasLiveOrDemo ? 0 : idle.swayYaw),
+      pitch: this.avatarRigTarget.pitch + (hasLiveOrDemo ? 0 : idle.swayPitch),
       blinkLeft: Math.max(this.avatarRigTarget.blinkLeft, idle.microBlink),
       blinkRight: Math.max(this.avatarRigTarget.blinkRight, idle.microBlink),
-      jawOpen: Math.max(this.avatarRigTarget.jawOpen, Math.min(1, this.voiceLevel * 0.85)),
+      eyeGazeX: hasLiveOrDemo ? this.avatarRigTarget.eyeGazeX : idle.gazeX,
+      eyeGazeY: hasLiveOrDemo ? this.avatarRigTarget.eyeGazeY : idle.gazeY,
+      jawOpen: Math.max(this.avatarRigTarget.jawOpen, voiceJaw),
+      mouthFunnel: Math.max(this.avatarRigTarget.mouthFunnel, voiceFunnel),
+      mouthWide: Math.max(this.avatarRigTarget.mouthWide, voiceWide),
     };
 
     this.avatarRigCurrent = stepAvatarRigState(
       this.avatarRigCurrent,
       targetWithIdle,
-      av.smoothing / 100,
+      demoActive ? 0.3 : av.smoothing / 100,
       dtSec
     );
 

@@ -30,7 +30,10 @@ import './styles/editorialFonts.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
+import { installMediaPipeLogRouter } from './utils/consoleFilter';
 import App from './App.tsx';
+
+installMediaPipeLogRouter();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

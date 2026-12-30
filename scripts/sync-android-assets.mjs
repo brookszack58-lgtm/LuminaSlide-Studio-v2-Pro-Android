@@ -13,6 +13,7 @@ if (!fs.existsSync(distDir)) {
 fs.rmSync(targetDir, { recursive: true, force: true });
 fs.mkdirSync(targetDir, { recursive: true });
 fs.cpSync(distDir, targetDir, { recursive: true });
+fs.rmSync(path.join(targetDir, 'assets', 'aistudio'), { recursive: true, force: true });
 
 const indexHtml = path.join(targetDir, 'index.html');
 const ocrDir = path.join(targetDir, 'ocr');

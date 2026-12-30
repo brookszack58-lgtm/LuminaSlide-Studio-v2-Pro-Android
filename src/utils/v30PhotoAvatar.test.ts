@@ -8,7 +8,9 @@ import {
   MAX_AVATAR_PITCH_RAD,
   MAX_AVATAR_ROLL_RAD,
   MAX_AVATAR_YAW_RAD,
+  computeDemoSpeechRig,
   computeIdleAvatarMotion,
+  computeVoiceJawOpen,
   extractAvatarRigFromMediaPipe,
   extractPhotoFaceAnchors,
   extractRawNeutralPose,
@@ -144,7 +146,7 @@ test('extractAvatarRigFromMediaPipe handles yaw/pitch/roll, mirror swap, blendsh
   assert.ok(rigMirrored.yaw < 0);
   assert.ok(rigMirrored.roll < 0);
   assert.ok(rigMirrored.blinkRight > rigMirrored.blinkLeft);
-  assert.ok(rigMirrored.jawOpen >= 0.75); // fused microphone voice energy
+  assert.ok(rigMirrored.jawOpen >= 0.55 && rigMirrored.jawOpen <= 0.78); // natural non-exaggerated microphone voice sync
 
   // Neutral calibration cancels out resting offset
   const rawNeutral = extractRawNeutralPose(turned);
@@ -179,7 +181,7 @@ test('extractAvatarRigFromMediaPipe handles yaw/pitch/roll, mirror swap, blendsh
     expressionStrength: 80,
   });
   assert.ok(rigFallback.blinkLeft > 0.7);
-  assert.ok(rigFallback.jawOpen > 0.6);
+  assert.ok(rigFallback.jawOpen > 0.35 && rigFallback.jawOpen <= 0.78);
 });
 
 test('stepAvatarRigState converges smoothly within clamps and computeIdleAvatarMotion breathes/blinks', () => {
@@ -230,5 +232,164 @@ test('photoAvatarRenderer GLSL ES 1.00 shaders avoid pow() NaN, reversed smooths
     setPhotoBody.includes('gl.activeTexture(gl.TEXTURE0)'),
     'setPhoto must activate TEXTURE0 before uploading photo texture'
   );
+  assert.ok(
+    src.includes('premultipliedAlpha: true'),
+    'WebGL context must use premultipliedAlpha: true for reliable Android WebView canvas compositing'
+  );
+  assert.ok(
+    src.includes('isContextLost()'),
+    'Renderer must guard against WebGL context loss and switch to Canvas 2D fallback'
+  );
+  const vertStart = src.indexOf('const AVATAR_VERT_SHADER');
+  const fragStart = src.indexOf('const AVATAR_FRAG_SHADER');
+  assert.ok(vertStart > 0 && fragStart > vertStart);
+  assert.ok(
+    src.slice(vertStart, fragStart).includes('precision mediump float;'),
+    'AVATAR_VERT_SHADER must declare precision mediump float to match AVATAR_FRAG_SHADER shared uniforms in GLSL ES 1.00'
+  );
 });
+
+test('computeVoiceJawOpen gates silence and keeps speech opening natural and non-exaggerated', () => {
+  assert.equal(computeVoiceJawOpen(0), 0);
+  assert.equal(computeVoiceJawOpen(0.03), 0);
+  assert.equal(computeVoiceJawOpen(Number.NaN), 0);
+  const normalTalk = computeVoiceJawOpen(0.45);
+  assert.ok(normalTalk > 0.2 && normalTalk < 0.48, `Expected natural conversational opening, got ${normalTalk}`);
+  const loudTalk = computeVoiceJawOpen(0.95);
+  assert.ok(loudTalk >= 0.6 && loudTalk <= 0.72, `Loud speech must stay restrained (<=0.72), got ${loudTalk}`);
+});
+
+test('computeDemoSpeechRig generates bounded, natural jaw opening, vowel shapes, eye gaze, blinks, and head motion', () => {
+  const zero = computeDemoSpeechRig(-1);
+  assert.equal(zero.jawOpen, 0);
+
+  let maxJaw = 0;
+  let minJaw = 1;
+  let maxBlink = 0;
+  let maxAbsYaw = 0;
+  let maxFunnel = 0;
+  let maxWide = 0;
+  let maxAbsGaze = 0;
+  for (let t = 0; t <= 4.0; t += 0.05) {
+    const rig = computeDemoSpeechRig(t);
+    assert.ok(rig.jawOpen >= 0 && rig.jawOpen <= 0.65);
+    assert.ok(rig.mouthFunnel >= 0 && rig.mouthFunnel <= 1);
+    assert.ok(rig.mouthWide >= 0 && rig.mouthWide <= 1);
+    assert.ok(rig.eyeGazeX >= -1 && rig.eyeGazeX <= 1);
+    assert.ok(rig.eyeGazeY >= -1 && rig.eyeGazeY <= 1);
+    assert.ok(Math.abs(rig.yaw) <= MAX_AVATAR_YAW_RAD);
+    assert.ok(Math.abs(rig.pitch) <= MAX_AVATAR_PITCH_RAD);
+    assert.ok(Math.abs(rig.roll) <= MAX_AVATAR_ROLL_RAD);
+    maxJaw = Math.max(maxJaw, rig.jawOpen);
+    minJaw = Math.min(minJaw, rig.jawOpen);
+    maxBlink = Math.max(maxBlink, rig.blinkLeft);
+    maxAbsYaw = Math.max(maxAbsYaw, Math.abs(rig.yaw));
+    maxFunnel = Math.max(maxFunnel, rig.mouthFunnel);
+    maxWide = Math.max(maxWide, rig.mouthWide);
+    maxAbsGaze = Math.max(maxAbsGaze, Math.abs(rig.eyeGazeX));
+  }
+  assert.ok(maxJaw > 0.45 && maxJaw <= 0.65, 'Demo speech must open clearly without exaggeration');
+  assert.equal(minJaw, 0, 'Demo speech must include clean closed-lip pauses between syllables');
+  assert.ok(maxFunnel > 0.15, 'Demo speech must include rounded O/U vowel funneling');
+  assert.ok(maxWide > 0.15, 'Demo speech must include wide A/E vowel spreading');
+  assert.ok(maxAbsGaze > 0.3, 'Demo speech must include natural eye-gaze motion');
+  assert.ok(maxBlink > 0.8, 'Demo speech must include crisp eye blinks');
+  assert.ok(maxAbsYaw > 0.1, 'Demo speech must include subtle 2.5D head motion');
+});
+
+test('extractAvatarRigFromMediaPipe enforces mouthClose lip-seal, mirrors eye gaze, and shapes vowels from blendshapes & formants', () => {
+  const face = makeSyntheticFace();
+
+  // 1) mouthClose suppresses false resting jaw opening when lips are pressed together
+  const sealed = extractAvatarRigFromMediaPipe({
+    landmarks: face,
+    blendshapes: [
+      { categoryName: 'jawOpen', score: 0.22 },
+      { categoryName: 'mouthClose', score: 0.35 },
+    ],
+    mirror: false,
+    voiceLevel: 0,
+    neutral: DEFAULT_AVATAR_NEUTRAL_POSE,
+    headMobility: 80,
+    expressionStrength: 80,
+  });
+  assert.equal(sealed.jawOpen, 0, 'Pressed lips (mouthClose) must keep jawOpen sealed at 0');
+
+  // 2) Eye gaze extracts signed X/Y look vectors and flips X cleanly under mirror=true
+  const lookBlendshapes = [
+    { categoryName: 'eyeLookInLeft', score: 0.75 },
+    { categoryName: 'eyeLookOutRight', score: 0.7 },
+    { categoryName: 'eyeLookUpLeft', score: 0.6 },
+    { categoryName: 'eyeLookUpRight', score: 0.6 },
+  ];
+  const gazeRaw = extractAvatarRigFromMediaPipe({
+    landmarks: face,
+    blendshapes: lookBlendshapes,
+    mirror: false,
+    voiceLevel: 0,
+    neutral: DEFAULT_AVATAR_NEUTRAL_POSE,
+    headMobility: 80,
+    expressionStrength: 80,
+  });
+  const gazeMirrored = extractAvatarRigFromMediaPipe({
+    landmarks: face,
+    blendshapes: lookBlendshapes,
+    mirror: true,
+    voiceLevel: 0,
+    neutral: DEFAULT_AVATAR_NEUTRAL_POSE,
+    headMobility: 80,
+    expressionStrength: 80,
+  });
+  assert.ok(gazeRaw.eyeGazeX > 0.4 && gazeRaw.eyeGazeX <= 1);
+  assert.ok(gazeRaw.eyeGazeY < -0.3 && gazeRaw.eyeGazeY >= -1);
+  assert.ok(Math.abs(gazeRaw.eyeGazeX + gazeMirrored.eyeGazeX) < 1e-6, 'Mirror must invert eyeGazeX');
+  assert.ok(Math.abs(gazeRaw.eyeGazeY - gazeMirrored.eyeGazeY) < 1e-6, 'Mirror must preserve eyeGazeY');
+
+  // 3) Spectral voiceFormant differentiates rounded O/U (low formant) vs bright A/E/I (high formant)
+  const voiceRounded = extractAvatarRigFromMediaPipe({
+    landmarks: null,
+    blendshapes: null,
+    mirror: false,
+    voiceLevel: 0.65,
+    voiceFormant: 0.15,
+    neutral: DEFAULT_AVATAR_NEUTRAL_POSE,
+    headMobility: 80,
+    expressionStrength: 80,
+  });
+  const voiceBright = extractAvatarRigFromMediaPipe({
+    landmarks: null,
+    blendshapes: null,
+    mirror: false,
+    voiceLevel: 0.65,
+    voiceFormant: 0.88,
+    neutral: DEFAULT_AVATAR_NEUTRAL_POSE,
+    headMobility: 80,
+    expressionStrength: 80,
+  });
+  assert.ok(
+    voiceRounded.mouthFunnel > voiceRounded.mouthWide * 2,
+    'Low spectral formant must shape a rounded O/U mouthFunnel'
+  );
+  assert.ok(
+    voiceBright.mouthWide > voiceBright.mouthFunnel * 2,
+    'High spectral formant must shape a wide A/E/I mouthWide'
+  );
+});
+
+test('videoRecorder declares audio helpers before paintFrame to prevent TDZ ReferenceError when recording with Photo Avatar', () => {
+  const src = readFileSync(new URL('../services/videoRecorder.ts', import.meta.url), 'utf8');
+  const getAudioIdx = src.indexOf('const getAudioLevel =');
+  const getAvatarMetricsIdx = src.indexOf('const getAvatarVoiceMetrics =');
+  const paintFrameIdx = src.indexOf('const paintFrame =');
+  const firstPaintCallIdx = src.indexOf('paintFrame();');
+  assert.ok(getAudioIdx > 0, 'getAudioLevel must be defined');
+  assert.ok(getAvatarMetricsIdx > 0, 'getAvatarVoiceMetrics must be defined');
+  assert.ok(paintFrameIdx > 0 && firstPaintCallIdx > paintFrameIdx);
+  assert.ok(
+    getAudioIdx < paintFrameIdx && getAvatarMetricsIdx < paintFrameIdx,
+    'Audio helper const declarations must precede paintFrame() so initial synchronous frame render never throws TDZ ReferenceError'
+  );
+});
+
+
 

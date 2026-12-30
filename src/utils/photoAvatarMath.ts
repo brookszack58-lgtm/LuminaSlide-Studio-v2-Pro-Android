@@ -87,11 +87,15 @@ export interface AvatarRigState {
   ty: number;
   blinkLeft: number;
   blinkRight: number;
+  eyeGazeX: number;
+  eyeGazeY: number;
   browUp: number;
   browDown: number;
   smile: number;
   jawOpen: number;
   mouthPucker: number;
+  mouthFunnel: number;
+  mouthWide: number;
 }
 
 export const DEFAULT_AVATAR_RIG_STATE: AvatarRigState = {
@@ -102,11 +106,15 @@ export const DEFAULT_AVATAR_RIG_STATE: AvatarRigState = {
   ty: 0,
   blinkLeft: 0,
   blinkRight: 0,
+  eyeGazeX: 0,
+  eyeGazeY: 0,
   browUp: 0,
   browDown: 0,
   smile: 0,
   jawOpen: 0,
   mouthPucker: 0,
+  mouthFunnel: 0,
+  mouthWide: 0,
 };
 
 export const MAX_AVATAR_YAW_RAD = 0.42; // ~24°
@@ -287,25 +295,53 @@ export interface ExtractAvatarRigInput {
   blendshapes?: BlendshapeCategory[] | null;
   mirror: boolean;
   voiceLevel: number;
+  voiceFormant?: number;
   neutral: AvatarNeutralPose;
   headMobility: number;
   expressionStrength: number;
 }
 
 /**
+ * Converts normalized microphone voice energy [0..1] into a natural, proportional jaw opening [0..1]
+ * with a clean silence gate so soft pauses stay closed and normal speech looks authentic.
+ */
+export function computeVoiceJawOpen(voiceLevel: number): number {
+  const safe = clamp(voiceLevel, 0, 1);
+  if (safe <= 0.035) return 0;
+  const norm = (safe - 0.035) / 0.965;
+  // Restrained, proportional conversational speech envelope (never exaggerated or pinned wide open)
+  return clamp(Math.pow(norm, 1.08) * 0.72, 0, 0.72);
+}
+
+/**
  * Extracts soft-clamped 2.5D head pose + 52-blendshape (or geometric fallback) facial rig
- * fused with real-time microphone energy for responsive offline lip-sync.
+ * including eye-gaze tracking, vowel phoneme shaping (A/E/O/U), lip-seal correction,
+ * and real-time microphone energy + spectral formant fusion.
  */
 export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): AvatarRigState {
-  const { landmarks, blendshapes, mirror, voiceLevel, neutral, headMobility, expressionStrength } =
-    input;
-  const safeVoice = clamp(voiceLevel, 0, 1);
+  const {
+    landmarks,
+    blendshapes,
+    mirror,
+    voiceLevel,
+    voiceFormant = 0.5,
+    neutral,
+    headMobility,
+    expressionStrength,
+  } = input;
+  const voiceJaw = computeVoiceJawOpen(voiceLevel);
+  const formant = clamp(voiceFormant, 0, 1);
+  const voiceFunnel = voiceJaw > 0.08 ? clamp((1 - formant) * voiceJaw * 0.85, 0, 0.85) : 0;
+  const voiceWide = voiceJaw > 0.08 ? clamp(formant * voiceJaw * 0.75, 0, 0.85) : 0;
   const exprGain = 0.35 + (clamp(expressionStrength, 0, 100) / 100) * 0.95;
 
   if (!landmarks || landmarks.length < 400) {
     return {
       ...DEFAULT_AVATAR_RIG_STATE,
-      jawOpen: clamp(safeVoice * 0.85, 0, 1),
+      jawOpen: voiceJaw,
+      mouthPucker: voiceFunnel * 0.55,
+      mouthFunnel: voiceFunnel,
+      mouthWide: voiceWide,
     };
   }
 
@@ -313,7 +349,10 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
   if (!rawPose) {
     return {
       ...DEFAULT_AVATAR_RIG_STATE,
-      jawOpen: clamp(safeVoice * 0.85, 0, 1),
+      jawOpen: voiceJaw,
+      mouthPucker: voiceFunnel * 0.55,
+      mouthFunnel: voiceFunnel,
+      mouthWide: voiceWide,
     };
   }
 
@@ -332,11 +371,16 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
 
   let rawBlinkL = 0;
   let rawBlinkR = 0;
+  let rawGazeX = 0;
+  let rawGazeY = 0;
   let rawBrowUp = 0;
   let rawBrowDown = 0;
   let rawSmile = 0;
   let rawJawOpen = 0;
+  let rawMouthClose = 0;
   let rawPucker = 0;
+  let rawFunnel = 0;
+  let rawWide = 0;
 
   if (blendshapes && blendshapes.length > 0) {
     const map = new Map<string, number>();
@@ -348,6 +392,18 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
     }
     rawBlinkL = map.get('eyeBlinkLeft') ?? 0;
     rawBlinkR = map.get('eyeBlinkRight') ?? 0;
+
+    // Eye gaze from MediaPipe look blendshapes (positive X = looking right in unmirrored camera space)
+    const lookRightL = map.get('eyeLookInLeft') ?? 0;
+    const lookLeftL = map.get('eyeLookOutLeft') ?? 0;
+    const lookRightR = map.get('eyeLookOutRight') ?? 0;
+    const lookLeftR = map.get('eyeLookInRight') ?? 0;
+    rawGazeX = clamp(((lookRightL + lookRightR) - (lookLeftL + lookLeftR)) * 0.65, -1, 1);
+
+    const lookUp = ((map.get('eyeLookUpLeft') ?? 0) + (map.get('eyeLookUpRight') ?? 0)) * 0.5;
+    const lookDown = ((map.get('eyeLookDownLeft') ?? 0) + (map.get('eyeLookDownRight') ?? 0)) * 0.5;
+    rawGazeY = clamp((lookDown - lookUp) * 1.1, -1, 1);
+
     rawBrowUp = Math.max(
       map.get('browInnerUp') ?? 0,
       ((map.get('browOuterUpLeft') ?? 0) + (map.get('browOuterUpRight') ?? 0)) * 0.5
@@ -355,7 +411,11 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
     rawBrowDown = ((map.get('browDownLeft') ?? 0) + (map.get('browDownRight') ?? 0)) * 0.5;
     rawSmile = ((map.get('mouthSmileLeft') ?? 0) + (map.get('mouthSmileRight') ?? 0)) * 0.5;
     rawJawOpen = map.get('jawOpen') ?? 0;
+    rawMouthClose = map.get('mouthClose') ?? 0;
     rawPucker = map.get('mouthPucker') ?? 0;
+    rawFunnel = map.get('mouthFunnel') ?? 0;
+    const stretch = ((map.get('mouthStretchLeft') ?? 0) + (map.get('mouthStretchRight') ?? 0)) * 0.5;
+    rawWide = clamp(Math.max(stretch, rawSmile * 0.85), 0, 1);
   } else {
     // Geometric fallbacks when MediaPipe blendshapes are unavailable
     const lEyeOuter = landmarks[33];
@@ -393,11 +453,23 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
       const cornersY = (mLeft.y + mRight.y) * 0.5;
       const lift = (mouthCenterY - cornersY) / mw;
       rawSmile = clamp(lift * 5.2, 0, 1);
+      rawWide = rawSmile;
     }
   }
 
   const blinkLeft = clamp((mirror ? rawBlinkR : rawBlinkL) * exprGain, 0, 1);
   const blinkRight = clamp((mirror ? rawBlinkL : rawBlinkR) * exprGain, 0, 1);
+  const eyeGazeX = clamp((mirror ? -rawGazeX : rawGazeX) * exprGain, -1, 1);
+  const eyeGazeY = clamp(rawGazeY * exprGain, -1, 1);
+
+  // Respect mouthClose strongly so pressed/sealed lips stay completely closed and tidy
+  const sealedJaw = Math.max(0, rawJawOpen - rawMouthClose * 0.85);
+  const mouthGain = 0.55 + (clamp(expressionStrength, 0, 100) / 100) * 0.45;
+  const cameraJaw =
+    sealedJaw > 0.055
+      ? clamp(Math.pow((sealedJaw - 0.055) / 0.945, 1.05) * mouthGain * 0.84, 0, 0.78)
+      : 0;
+  const finalJaw = clamp(Math.max(cameraJaw, voiceJaw), 0, 0.78);
 
   return {
     yaw,
@@ -407,11 +479,15 @@ export function extractAvatarRigFromMediaPipe(input: ExtractAvatarRigInput): Ava
     ty,
     blinkLeft,
     blinkRight,
+    eyeGazeX,
+    eyeGazeY,
     browUp: clamp(rawBrowUp * exprGain, 0, 1),
     browDown: clamp(rawBrowDown * exprGain, 0, 1),
     smile: clamp(rawSmile * exprGain, 0, 1),
-    jawOpen: clamp(Math.max(rawJawOpen * exprGain, safeVoice * 0.85), 0, 1),
-    mouthPucker: clamp(rawPucker * exprGain, 0, 1),
+    jawOpen: finalJaw,
+    mouthPucker: clamp(Math.max(rawPucker * mouthGain, voiceFunnel * 0.45), 0, 0.75),
+    mouthFunnel: clamp(Math.max(rawFunnel * mouthGain, voiceFunnel), 0, 0.75),
+    mouthWide: clamp(Math.max(rawWide * mouthGain, voiceWide), 0, 0.75),
   };
 }
 
@@ -420,6 +496,8 @@ export interface IdleAvatarMotion {
   microBlink: number;
   swayYaw: number;
   swayPitch: number;
+  gazeX: number;
+  gazeY: number;
 }
 
 export function computeIdleAvatarMotion(
@@ -428,11 +506,11 @@ export function computeIdleAvatarMotion(
   enabled: boolean
 ): IdleAvatarMotion {
   if (!enabled || !Number.isFinite(timeSec)) {
-    return { breath: 0, microBlink: 0, swayYaw: 0, swayPitch: 0 };
+    return { breath: 0, microBlink: 0, swayYaw: 0, swayPitch: 0, gazeX: 0, gazeY: 0 };
   }
   const breath = Math.sin(timeSec * 1.45) * 0.0055;
   if (hasLiveFace) {
-    return { breath, microBlink: 0, swayYaw: 0, swayPitch: 0 };
+    return { breath, microBlink: 0, swayYaw: 0, swayPitch: 0, gazeX: 0, gazeY: 0 };
   }
   // Natural periodic micro-blink every ~4.2s when no live face is detected
   const phase = ((timeSec % 4.2) + 4.2) % 4.2;
@@ -441,11 +519,68 @@ export function computeIdleAvatarMotion(
     const t = (phase - 3.92) / 0.22;
     microBlink = Math.sin(t * Math.PI);
   }
+  // Subtle lifelike eye micro-glances when idle
+  const gazeX = clamp(Math.sin(timeSec * 0.48) * 0.22 + Math.sin(timeSec * 1.15) * 0.08, -0.45, 0.45);
+  const gazeY = clamp(Math.cos(timeSec * 0.37) * 0.12, -0.3, 0.3);
   return {
     breath,
     microBlink: clamp(microBlink, 0, 1),
     swayYaw: Math.sin(timeSec * 0.72) * 0.028,
     swayPitch: Math.cos(timeSec * 0.53) * 0.014,
+    gazeX,
+    gazeY,
+  };
+}
+
+/**
+ * Generates an expressive multi-vowel speech ("A" -> "O" -> "E"), eyebrow, blink, eye-gaze,
+ * and gentle 2.5D head-nod sequence for the interactive "Probar boca y gestos" button.
+ */
+export function computeDemoSpeechRig(elapsedSec: number): AvatarRigState {
+  if (!Number.isFinite(elapsedSec) || elapsedSec < 0) {
+    return { ...DEFAULT_AVATAR_RIG_STATE };
+  }
+  // Multi-syllable natural conversational envelope with clean brief lip closures between words
+  const waveA = Math.max(0, Math.sin(elapsedSec * 9.0));
+  const waveB = Math.max(0, Math.sin(elapsedSec * 14.5 + 0.7));
+  const cadence = 0.45 + 0.55 * Math.sin(elapsedSec * 2.5 + 0.3);
+  const rawSyllable = (waveA * 0.62 + waveB * 0.38) * (0.35 + 0.65 * cadence);
+  const jawOpen = rawSyllable < 0.08 ? 0 : clamp(rawSyllable * 0.66, 0, 0.62);
+
+  // Alternate between rounded "O/U" vowels and wider "A/E" vowels
+  const vowelCycle = Math.sin(elapsedSec * 3.8);
+  const mouthFunnel = clamp(Math.max(0, -vowelCycle) * 0.65 * jawOpen, 0, 0.55);
+  const mouthPucker = clamp(mouthFunnel * 0.55, 0, 0.42);
+  const mouthWide = clamp(Math.max(0, vowelCycle) * 0.6 * jawOpen, 0, 0.55);
+  const smile = clamp(0.18 + Math.max(0, Math.cos(elapsedSec * 2.8)) * 0.28, 0, 0.58);
+
+  // Expressive eyebrow emphasis synced with speech peaks
+  const browUp = clamp(0.14 + Math.max(0, Math.sin(elapsedSec * 2.4)) * 0.38, 0, 0.65);
+
+  // Two crisp blinks during a 4-second demo (around t=1.25s and t=3.15s)
+  const blinkPulse = (center: number) => {
+    const dist = Math.abs(elapsedSec - center);
+    return dist < 0.12 ? Math.cos((dist / 0.12) * Math.PI * 0.5) : 0;
+  };
+  const blink = clamp(Math.max(blinkPulse(1.25), blinkPulse(3.15)), 0, 1);
+
+  return {
+    yaw: softClampAngle(Math.sin(elapsedSec * 1.6) * 0.13, MAX_AVATAR_YAW_RAD),
+    pitch: softClampAngle(Math.sin(elapsedSec * 2.7) * 0.058, MAX_AVATAR_PITCH_RAD),
+    roll: softClampAngle(Math.sin(elapsedSec * 1.15 + 0.6) * 0.05, MAX_AVATAR_ROLL_RAD),
+    tx: Math.sin(elapsedSec * 1.25) * 0.014,
+    ty: Math.cos(elapsedSec * 2.3) * 0.007,
+    blinkLeft: blink,
+    blinkRight: blink,
+    eyeGazeX: clamp(Math.sin(elapsedSec * 1.9 + 0.4) * 0.55, -0.8, 0.8),
+    eyeGazeY: clamp(Math.cos(elapsedSec * 1.4) * 0.25, -0.5, 0.5),
+    browUp,
+    browDown: 0,
+    smile,
+    jawOpen,
+    mouthPucker,
+    mouthFunnel,
+    mouthWide,
   };
 }
 
@@ -460,8 +595,8 @@ export function stepAvatarRigState(
   // speed ranges from 18 (crisp/low smoothing) down to 6.5 (silky/high smoothing)
   const speed = 18 - s * 11.5;
   const alpha = clamp(1 - Math.exp(-speed * dt), 0, 1);
-  // Eyelid blinks stay snappier than head rotation
-  const blinkAlpha = clamp(1 - Math.exp(-speed * 2.2 * dt), 0, 1);
+  // Eyelid blinks, gaze saccades, and lip-sync jaw motion stay snappier than head rotation
+  const fastAlpha = clamp(1 - Math.exp(-speed * 2.4 * dt), 0, 1);
 
   const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
@@ -471,12 +606,16 @@ export function stepAvatarRigState(
     roll: clamp(lerp(prev.roll, target.roll, alpha), -MAX_AVATAR_ROLL_RAD, MAX_AVATAR_ROLL_RAD),
     tx: clamp(lerp(prev.tx, target.tx, alpha), -0.16, 0.16),
     ty: clamp(lerp(prev.ty, target.ty, alpha), -0.14, 0.14),
-    blinkLeft: clamp(lerp(prev.blinkLeft, target.blinkLeft, blinkAlpha), 0, 1),
-    blinkRight: clamp(lerp(prev.blinkRight, target.blinkRight, blinkAlpha), 0, 1),
+    blinkLeft: clamp(lerp(prev.blinkLeft, target.blinkLeft, fastAlpha), 0, 1),
+    blinkRight: clamp(lerp(prev.blinkRight, target.blinkRight, fastAlpha), 0, 1),
+    eyeGazeX: clamp(lerp(prev.eyeGazeX, target.eyeGazeX, fastAlpha), -1, 1),
+    eyeGazeY: clamp(lerp(prev.eyeGazeY, target.eyeGazeY, fastAlpha), -1, 1),
     browUp: clamp(lerp(prev.browUp, target.browUp, alpha), 0, 1),
     browDown: clamp(lerp(prev.browDown, target.browDown, alpha), 0, 1),
     smile: clamp(lerp(prev.smile, target.smile, alpha), 0, 1),
-    jawOpen: clamp(lerp(prev.jawOpen, target.jawOpen, blinkAlpha), 0, 1),
-    mouthPucker: clamp(lerp(prev.mouthPucker, target.mouthPucker, alpha), 0, 1),
+    jawOpen: clamp(lerp(prev.jawOpen, target.jawOpen, fastAlpha), 0, 1),
+    mouthPucker: clamp(lerp(prev.mouthPucker, target.mouthPucker, fastAlpha), 0, 1),
+    mouthFunnel: clamp(lerp(prev.mouthFunnel, target.mouthFunnel, fastAlpha), 0, 1),
+    mouthWide: clamp(lerp(prev.mouthWide, target.mouthWide, fastAlpha), 0, 1),
   };
 }

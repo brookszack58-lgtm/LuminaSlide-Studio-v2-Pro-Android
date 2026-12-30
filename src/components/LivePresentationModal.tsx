@@ -1745,7 +1745,10 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     const constrained =
       facecamConfig.performanceMode === 'fluid' ||
       (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
-    const stream = await navigator.mediaDevices.getUserMedia({
+
+    let timedOut = false;
+    let timeoutId = 0;
+    const streamPromise = navigator.mediaDevices.getUserMedia({
       video: {
         width: { ideal: constrained ? 960 : 1280 },
         height: { ideal: constrained ? 540 : 720 },
@@ -1754,11 +1757,32 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       },
       audio: false,
     });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        reject(new Error('CAMERA_TIMEOUT'));
+      }, 7000);
+    });
+
+    let stream: MediaStream;
+    try {
+      stream = await Promise.race([streamPromise, timeoutPromise]);
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+    if (timedOut) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+
     cameraStreamRef.current = stream;
     const vid = cameraVideoRef.current;
     if (vid) {
       vid.srcObject = stream;
-      await vid.play().catch(() => {});
+      await Promise.race([
+        vid.play().catch(() => {}),
+        new Promise<void>((r) => window.setTimeout(r, 2500)),
+      ]);
     }
     return true;
   }, [facecamConfig.performanceMode, showNotice]);
@@ -1815,12 +1839,19 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         'info'
       );
     } catch (err) {
-      const msg =
-        err instanceof DOMException && err.name === 'NotAllowedError'
+      const isTimeout = err instanceof Error && err.message === 'CAMERA_TIMEOUT';
+      const avatarOn = Boolean(facecamConfig.photoAvatar?.enabled);
+      const msg = isTimeout
+        ? avatarOn
+          ? 'La cámara tardó demasiado en responder; tu Avatar sigue activo con micrófono y voz.'
+          : 'La cámara tardó demasiado en responder. Intenta de nuevo.'
+        : err instanceof DOMException && err.name === 'NotAllowedError'
           ? 'Permiso de cámara denegado. Habilítalo en el navegador para mostrar tu rostro.'
           : err instanceof DOMException && err.name === 'NotFoundError'
             ? 'No se detectó ninguna cámara conectada en este dispositivo.'
-            : 'No se pudo encender la cámara web.';
+            : avatarOn
+              ? 'Cámara no disponible ahora; tu Avatar sigue activo con micrófono y voz.'
+              : 'No se pudo encender la cámara web.';
       setCameraError(msg);
       showNotice(msg, 'error');
     } finally {
@@ -1858,7 +1889,8 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
           setNativeCameraActive(false);
           setNativeHwCaps(null);
           engineModeRef.current = 'none';
-          await new Promise((r) => window.setTimeout(r, 150));
+          // Give Android CameraX enough time to fully release the sensor before WebRTC requests it
+          await new Promise((r) => window.setTimeout(r, 350));
           if (seq !== engineSwitchSeqRef.current) return;
           const ok = await openWebRtcCameraRef.current();
           if (seq !== engineSwitchSeqRef.current) return;
@@ -1874,7 +1906,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
             cameraVideoRef.current.srcObject = null;
           }
           engineModeRef.current = 'none';
-          await new Promise((r) => window.setTimeout(r, 150));
+          await new Promise((r) => window.setTimeout(r, 250));
           if (seq !== engineSwitchSeqRef.current) return;
           const cfg = facecamConfigRef.current;
           const constrained =
@@ -1893,8 +1925,17 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
         }
       } catch (err) {
         if (seq === engineSwitchSeqRef.current) {
+          const isTimeout = err instanceof Error && err.message === 'CAMERA_TIMEOUT';
+          const avatarOn = Boolean(facecamConfigRef.current.photoAvatar?.enabled);
+          setCameraActive(false);
           setCameraError(
-            err instanceof Error ? err.message : 'Error al alternar motor de cámara.'
+            isTimeout && avatarOn
+              ? 'La cámara tardó en iniciar; tu Avatar sigue activo moviendo la boca con tu voz.'
+              : isTimeout
+                ? 'La cámara tardó demasiado en iniciar. Toca "Activar cámara" para reintentar.'
+                : err instanceof Error
+                  ? err.message
+                  : 'Error al alternar motor de cámara.'
           );
         }
       } finally {
@@ -2184,7 +2225,6 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   // Live recording elapsed timer + real-time audio VU meter polling + Avatar lip-sync
   useEffect(() => {
     if (!recording) {
-      aiCameraEngine.setVoiceLevel(0);
       return;
     }
     const id = window.setInterval(() => {
@@ -2194,12 +2234,126 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       const lvl = handle.getAudioLevel();
       setAudioLevel(lvl);
       aiCameraEngine.setVoiceLevel(lvl);
-    }, 100);
+    }, 50);
     return () => {
       window.clearInterval(id);
       aiCameraEngine.setVoiceLevel(0);
     };
   }, [recording]);
+
+  // Live microphone lip-sync for Photo Avatar 2.5D whenever Avatar is ON (even when NOT recording!)
+  const avatarLipSyncEnabled = Boolean(
+    facecamConfig.photoAvatar?.enabled && facecamConfig.photoAvatar?.photoDataUrl && includeMic
+  );
+  useEffect(() => {
+    if (!avatarLipSyncEnabled || recording) {
+      if (!recording) {
+        aiCameraEngine.setVoiceLevel(0);
+      }
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return;
+
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let rafId = 0;
+    let smoothed = 0;
+    let smoothedFormant = 0.5;
+    let noiseFloor = 0.014;
+
+    const startMic = async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtxCtor) return;
+        audioCtx = new AudioCtxCtor();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume().catch(() => {});
+        }
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.35;
+        source.connect(analyser);
+
+        const timeData = new Float32Array(analyser.fftSize);
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        const hzPerBin = (audioCtx.sampleRate || 48000) / analyser.fftSize;
+        const lowStart = Math.max(1, Math.floor(150 / hzPerBin));
+        const lowEnd = Math.min(freqData.length - 1, Math.ceil(650 / hzPerBin));
+        const highStart = Math.max(lowEnd + 1, Math.floor(900 / hzPerBin));
+        const highEnd = Math.min(freqData.length - 1, Math.ceil(2800 / hzPerBin));
+        let lastTick = 0;
+
+        const poll = (now: number) => {
+          if (cancelled) return;
+          if (now - lastTick >= 33) {
+            lastTick = now;
+            analyser.getFloatTimeDomainData(timeData);
+            let sumSq = 0;
+            for (let i = 0; i < timeData.length; i++) {
+              const s = timeData[i];
+              sumSq += s * s;
+            }
+            const rms = Math.sqrt(sumSq / timeData.length);
+            // Slowly adapt room noise floor downward/upward during quiet moments
+            if (rms < noiseFloor + 0.012) {
+              noiseFloor = noiseFloor * 0.96 + Math.max(0.006, rms) * 0.04;
+            }
+            const speech = Math.max(0, (rms - noiseFloor * 1.5) * 4.8);
+            const target = Math.min(1, speech);
+            // Responsive consonant/vowel envelope with crisp closure on pauses
+            const k = target > smoothed ? 0.48 : 0.34;
+            smoothed = smoothed + (target - smoothed) * k;
+
+            if (smoothed >= 0.03) {
+              analyser.getByteFrequencyData(freqData);
+              let lowEnergy = 0;
+              let highEnergy = 0;
+              for (let i = lowStart; i <= lowEnd; i++) lowEnergy += freqData[i];
+              for (let i = highStart; i <= highEnd; i++) highEnergy += freqData[i];
+              const lowAvg = lowEnergy / Math.max(1, lowEnd - lowStart + 1);
+              const highAvg = highEnergy / Math.max(1, highEnd - highStart + 1);
+              // Low formant energy -> rounded O/U (0); higher formant energy -> wide A/E/I (1)
+              const rawFormant = highAvg / Math.max(1, lowAvg * 0.72 + highAvg);
+              smoothedFormant = smoothedFormant * 0.65 + Math.max(0, Math.min(1, rawFormant)) * 0.35;
+            }
+
+            aiCameraEngine.setVoiceLevel(smoothed < 0.02 ? 0 : smoothed, smoothedFormant);
+          }
+          rafId = window.requestAnimationFrame(poll);
+        };
+        rafId = window.requestAnimationFrame(poll);
+      } catch {
+        // Microphone unavailable or denied: avatar remains smoothly alive via camera/breathing/demo
+      }
+    };
+
+    void startMic();
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      stream?.getTracks().forEach((t) => t.stop());
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+      }
+      aiCameraEngine.setVoiceLevel(0);
+    };
+  }, [avatarLipSyncEnabled, recording]);
 
   // Subscribe to Live Audio Studio state
   useEffect(() => liveAudioStudio.subscribe(setAudioState), []);

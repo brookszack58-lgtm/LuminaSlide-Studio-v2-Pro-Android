@@ -591,6 +591,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={cycleSafeZone}
           title="Guías de zona segura no exportables (Reels/TikTok 9:16 y YouTube 16:9)"
+          aria-label="Guía de zona segura"
           className={`studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md border text-[10.5px] font-semibold whitespace-nowrap transition ${
             store.project.safeZoneGuide === 'reels-9-16'
               ? 'bg-[#EC4899]/20 border-[#EC4899]/55 text-[#F9A8D4]'
@@ -600,7 +601,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           }`}
         >
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>
+          <span className="hidden 2xl:inline">
             {store.project.safeZoneGuide === 'reels-9-16'
               ? '9:16'
               : store.project.safeZoneGuide === 'youtube-16-9'
@@ -616,10 +617,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             disabled={!hasSlides}
             onClick={onOpenThumbnailStudio}
             title="Estudio de Miniaturas y Portadas (16:9 YouTube & 9:16 Reels)"
+            aria-label="Portadas"
             className="studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap disabled:opacity-35 disabled:pointer-events-none"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span>Portadas</span>
+            <span className="hidden 2xl:inline">Portadas</span>
           </button>
         )}
 
@@ -651,7 +653,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="studio-btn hidden xl:inline-flex items-center gap-1 h-8 px-2 rounded-md bg-[#181C24] hover:bg-[#202632] border border-[#D4A853]/35 text-[11px] font-medium text-[#F3CF86] whitespace-nowrap"
           >
             <Smartphone className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span>Cám. Remota</span>
+            <span className="hidden 2xl:inline">Cám. Remota</span>
           </button>
         )}
 
