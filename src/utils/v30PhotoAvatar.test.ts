@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DEFAULT_FACECAM_CONFIG, DEFAULT_PHOTO_AVATAR } from './cameraBeauty';
 import {
   DEFAULT_AVATAR_NEUTRAL_POSE,
@@ -208,3 +209,26 @@ test('stepAvatarRigState converges smoothly within clamps and computeIdleAvatarM
   assert.equal(idleLive.microBlink, 0);
   assert.equal(idleLive.swayYaw, 0);
 });
+
+test('photoAvatarRenderer GLSL ES 1.00 shaders avoid pow() NaN, reversed smoothstep, and bind TEXTURE0 on upload', () => {
+  const src = readFileSync(new URL('./photoAvatarRenderer.ts', import.meta.url), 'utf8');
+  assert.equal(src.includes('pow('), false, 'GLSL ES 1.00 pow(neg, 2.0) causes NaN on mobile GPUs');
+  assert.equal(
+    src.includes('smoothstep(0.95, 0.22'),
+    false,
+    'Reversed smoothstep edges are undefined in GLSL ES 1.00'
+  );
+  assert.equal(
+    src.includes('smoothstep(uNeckY + 0.16, uNeckY - 0.05'),
+    false,
+    'Reversed headWeight smoothstep edges are undefined in GLSL ES 1.00'
+  );
+  const setPhotoIdx = src.indexOf('public setPhoto(');
+  assert.ok(setPhotoIdx > 0);
+  const setPhotoBody = src.slice(setPhotoIdx, setPhotoIdx + 900);
+  assert.ok(
+    setPhotoBody.includes('gl.activeTexture(gl.TEXTURE0)'),
+    'setPhoto must activate TEXTURE0 before uploading photo texture'
+  );
+});
+

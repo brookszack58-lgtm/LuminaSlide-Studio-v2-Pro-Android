@@ -39,16 +39,16 @@ uniform float uBgBlur;
 
 void main() {
   if (uBgMode < 1.5) {
-    // Rich dark obsidian & subtle studio gold vignette
+    // Rich dark obsidian & warm studio gold vignette
     vec2 d = vUv - vec2(0.5, 0.42);
     float r = length(d * vec2(1.0, 1.25));
-    vec3 center = vec3(0.115, 0.108, 0.105);
-    vec3 mid = vec3(0.055, 0.062, 0.078);
-    vec3 edge = vec3(0.028, 0.032, 0.042);
+    vec3 center = vec3(0.155, 0.140, 0.125);
+    vec3 mid = vec3(0.075, 0.082, 0.102);
+    vec3 edge = vec3(0.038, 0.042, 0.056);
     vec3 col = mix(center, mid, smoothstep(0.0, 0.52, r));
     col = mix(col, edge, smoothstep(0.45, 0.95, r));
     float halo = exp(-dot(d * vec2(1.3, 1.6), d * vec2(1.3, 1.6)) * 3.8);
-    col += vec3(0.07, 0.052, 0.022) * halo;
+    col += vec3(0.095, 0.068, 0.028) * halo;
     gl_FragColor = vec4(col, 1.0);
     return;
   }
@@ -64,8 +64,8 @@ void main() {
     blur += texture2D(uBgTex, clamp(uv - vec2(0.0, stepUv.y), 0.002, 0.998)).rgb * 0.18;
     col = blur;
   }
-  // Subtle depth separation vignette behind avatar
-  float vig = smoothstep(0.95, 0.22, length((vUv - 0.5) * vec2(1.1, 1.15)));
+  // Subtle depth separation vignette behind avatar (ascending smoothstep edges for GLSL ES 1.00)
+  float vig = 1.0 - smoothstep(0.22, 0.95, length((vUv - 0.5) * vec2(1.1, 1.15)));
   col *= mix(0.72, 1.0, vig);
   gl_FragColor = vec4(col, 1.0);
 }
@@ -110,23 +110,29 @@ void main() {
 
   // Lower jaw & chin smooth Gaussian drop from voice/jawOpen
   float jawRegion = smoothstep(uMouthCenter.y - 0.01, uMouthCenter.y + uMouthRadius.y * 1.4, aUv.y);
-  float jawHoriz = exp(-pow((aUv.x - uMouthCenter.x) / max(0.06, uFaceRadius.x * 0.72), 2.0));
-  float jawFalloff = smoothstep(uNeckY + 0.08, uMouthCenter.y + uFaceRadius.y * 0.55, aUv.y);
+  float jx = (aUv.x - uMouthCenter.x) / max(0.06, uFaceRadius.x * 0.72);
+  float jawHoriz = exp(-(jx * jx));
+  float jfLo = min(uMouthCenter.y + uFaceRadius.y * 0.55, uNeckY + 0.06);
+  float jfHi = max(jfLo + 0.02, uNeckY + 0.08);
+  float jawFalloff = 1.0 - smoothstep(jfLo, jfHi, aUv.y);
   uv.y += uJawOpen * 0.032 * jawRegion * jawHoriz * jawFalloff;
 
   // Subtle mouth corner lift on smile
   float mDx = (aUv.x - uMouthCenter.x) / max(0.04, uMouthRadius.x);
   float mDy = (aUv.y - uMouthCenter.y) / max(0.025, uMouthRadius.y * 2.4);
-  float cornerMask = exp(-pow(abs(mDx) - 0.9, 2.0) * 3.0) * exp(-mDy * mDy * 1.6);
+  float mc = abs(mDx) - 0.9;
+  float cornerMask = exp(-(mc * mc) * 3.0) * exp(-mDy * mDy * 1.6);
   uv.y -= uSmile * 0.013 * cornerMask;
   uv.x += sign(mDx) * uSmile * 0.008 * cornerMask;
 
   // Eyebrow lift / furrow
   float browDelta = (uBrowUp - uBrowDown * 0.6) * 0.016;
-  float lBrowMask = exp(-pow((aUv.x - uLeftEye.x) / max(0.04, uFaceRadius.x * 0.34), 2.0)
-                        -pow((aUv.y - uLeftBrowY) / 0.042, 2.0));
-  float rBrowMask = exp(-pow((aUv.x - uRightEye.x) / max(0.04, uFaceRadius.x * 0.34), 2.0)
-                        -pow((aUv.y - uRightBrowY) / 0.042, 2.0));
+  float lbx = (aUv.x - uLeftEye.x) / max(0.04, uFaceRadius.x * 0.34);
+  float lby = (aUv.y - uLeftBrowY) / 0.042;
+  float lBrowMask = exp(-(lbx * lbx + lby * lby));
+  float rbx = (aUv.x - uRightEye.x) / max(0.04, uFaceRadius.x * 0.34);
+  float rby = (aUv.y - uRightBrowY) / 0.042;
+  float rBrowMask = exp(-(rbx * rbx + rby * rby));
   uv.y -= browDelta * (lBrowMask + rBrowMask);
 
   // Subtle chest/shoulder breathing
@@ -141,8 +147,10 @@ void main() {
   float cheekRelief = 0.06 * exp(-dot(hd * vec2(0.85, 1.1), hd * vec2(0.85, 1.1)) * 0.9);
   float z = headDome + noseRelief + cheekRelief;
 
-  // Keep shoulders anchored while head rotates freely in 2.5D
-  float headWeight = smoothstep(uNeckY + 0.16, uNeckY - 0.05, aUv.y);
+  // Keep shoulders anchored while head rotates freely in 2.5D (ascending smoothstep edges)
+  float hwLo = max(0.05, uNeckY - 0.05);
+  float hwHi = hwLo + 0.21;
+  float headWeight = 1.0 - smoothstep(hwLo, hwHi, aUv.y);
   float motionWeight = 0.18 + 0.82 * headWeight;
 
   float yaw = uYaw * motionWeight;
@@ -250,7 +258,8 @@ vec4 sampleEyeBlink(vec4 base, vec2 eyeCenter, vec2 eyeR, float blinkAmount) {
   vec3 lidColor = texture2D(uPhoto, skinUv).rgb * 0.95;
 
   // Delicate curved lash line at the closing eyelid edge
-  float lashLine = exp(-pow((d.y - sweepY) * 5.2, 2.0)) * ovalMask * smoothstep(0.18, 0.55, blinkAmount);
+  float lt = (d.y - sweepY) * 5.2;
+  float lashLine = exp(-(lt * lt)) * ovalMask * smoothstep(0.18, 0.55, blinkAmount);
   vec3 rgb = mix(base.rgb, lidColor, mask * 0.94);
   rgb = mix(rgb, rgb * 0.24, lashLine * 0.72);
   return vec4(rgb, base.a);
@@ -342,7 +351,7 @@ function createProgram(
 const GRID_SEGMENTS = 48;
 
 export class PhotoAvatarRenderer {
-  public readonly canvas: HTMLCanvasElement;
+  public canvas: HTMLCanvasElement;
   private gl: WebGLRenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
 
@@ -400,8 +409,13 @@ export class PhotoAvatarRenderer {
     this.bgProgram = createProgram(gl, BG_VERT_SHADER, BG_FRAG_SHADER);
     this.avatarProgram = createProgram(gl, AVATAR_VERT_SHADER, AVATAR_FRAG_SHADER);
     if (!this.bgProgram || !this.avatarProgram) {
+      console.warn('[PhotoAvatarRenderer] WebGL shader link failed; falling back to fresh Canvas 2D');
       this.gl = null;
-      this.ctx2d = this.canvas.getContext('2d');
+      const fallbackCanvas = document.createElement('canvas');
+      fallbackCanvas.width = this.canvas.width;
+      fallbackCanvas.height = this.canvas.height;
+      this.canvas = fallbackCanvas;
+      this.ctx2d = fallbackCanvas.getContext('2d');
       return;
     }
 
@@ -496,6 +510,7 @@ export class PhotoAvatarRenderer {
     }
 
     this.photoTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -503,6 +518,7 @@ export class PhotoAvatarRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
     this.bgTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -523,7 +539,12 @@ export class PhotoAvatarRenderer {
 
     const gl = this.gl;
     if (gl && this.photoTex && this.photoLoaded) {
+      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     }
@@ -609,6 +630,9 @@ export class PhotoAvatarRenderer {
       }
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (this.bgAttrPos >= 0) {
+        gl.disableVertexAttribArray(this.bgAttrPos);
+      }
     }
 
     // 2) Draw 2.5D animated portrait mesh pass
@@ -684,6 +708,9 @@ export class PhotoAvatarRenderer {
     gl.uniform1f(this.avatarLocs['uFilterIntensity'], b.filterIntensity);
 
     gl.drawElements(gl.TRIANGLES, this.meshIndexCount, gl.UNSIGNED_SHORT, 0);
+    if (this.avatarAttrUv >= 0) {
+      gl.disableVertexAttribArray(this.avatarAttrUv);
+    }
     return true;
   }
 

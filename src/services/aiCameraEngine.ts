@@ -825,7 +825,10 @@ class AICameraStudioEngine {
    * Runs bundled offline MediaPipe SelfieSegmenter in IMAGE mode on a still photo
    * and returns a transparent PNG cutout DataURL (or null if unavailable).
    */
-  public async segmentStillImageToCutout(img: HTMLImageElement): Promise<string | null> {
+  public async segmentStillImageToCutout(
+    img: HTMLImageElement,
+    faceCenter?: { x: number; y: number }
+  ): Promise<string | null> {
     if (typeof document === 'undefined' || !img || img.naturalWidth <= 0) return null;
     let imageSegmenter: ImageSegmenter | null = null;
     try {
@@ -853,7 +856,8 @@ class AICameraStudioEngine {
       ctx.drawImage(img, 0, 0, w, h);
 
       const result = imageSegmenter.segment(canvas);
-      const mask = result.confidenceMasks?.[0];
+      const masks = result.confidenceMasks;
+      const mask = masks && masks.length >= 2 ? masks[1] : masks?.[0];
       if (!mask) {
         result.close();
         return null;
@@ -862,23 +866,45 @@ class AICameraStudioEngine {
       const maskW = mask.width;
       const maskH = mask.height;
       const floats = mask.getAsFloat32Array();
+      const sampleAt = (nx: number, ny: number) => {
+        const mx = Math.max(0, Math.min(maskW - 1, Math.floor(nx * maskW)));
+        const my = Math.max(0, Math.min(maskH - 1, Math.floor(ny * maskH)));
+        return floats[my * maskW + mx] ?? 0;
+      };
+      const fc = faceCenter ?? { x: 0.5, y: 0.42 };
+      const faceConf = sampleAt(fc.x, fc.y);
+      const cornerConf =
+        (sampleAt(0.04, 0.04) +
+          sampleAt(0.96, 0.04) +
+          sampleAt(0.04, 0.96) +
+          sampleAt(0.96, 0.96)) /
+        4;
+      const invertMask = faceConf < 0.25 && cornerConf > 0.65;
+
       const imgData = ctx.getImageData(0, 0, w, h);
       const pixels = imgData.data;
+      let opaqueCount = 0;
 
       for (let y = 0; y < h; y++) {
         const my = Math.min(maskH - 1, Math.floor((y / h) * maskH));
         for (let x = 0; x < w; x++) {
           const mx = Math.min(maskW - 1, Math.floor((x / w) * maskW));
-          const conf = floats[my * maskW + mx] ?? 0;
+          const rawConf = floats[my * maskW + mx] ?? 0;
+          const conf = invertMask ? 1 - rawConf : rawConf;
           // Smooth threshold edge (0.35..0.68) for clean cutout halo
           const alpha = Math.max(0, Math.min(1, (conf - 0.35) / 0.33));
+          if (alpha > 0.35) opaqueCount++;
           const idx = (y * w + x) * 4;
           pixels[idx + 3] = Math.round(pixels[idx + 3] * alpha);
         }
       }
 
-      ctx.putImageData(imgData, 0, 0);
       result.close();
+      if (opaqueCount / (w * h) < 0.05) {
+        return null;
+      }
+
+      ctx.putImageData(imgData, 0, 0);
       return canvas.toDataURL('image/png');
     } catch {
       return null;
@@ -1012,7 +1038,10 @@ class AICameraStudioEngine {
         let finalImg: HTMLImageElement = img;
         let hasCutout = false;
         if (removePhotoBg) {
-          const cutoutUrl = await this.segmentStillImageToCutout(img);
+          const cutoutUrl = await this.segmentStillImageToCutout(img, {
+            x: anchors.cx,
+            y: anchors.cy,
+          });
           if (this.photoAvatarKey !== key) return;
           if (cutoutUrl) {
             const cutoutImg = await this.loadHtmlImage(cutoutUrl);

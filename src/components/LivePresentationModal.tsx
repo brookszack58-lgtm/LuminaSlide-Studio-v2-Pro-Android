@@ -1537,7 +1537,13 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
   }, []);
 
   // Stop webcam, native CameraX & remote WebRTC session helper
+  const engineModeRef = useRef<'none' | 'native' | 'webrtc'>('none');
+  const engineSwitchSeqRef = useRef(0);
+
   const stopCamera = useCallback(() => {
+    engineSwitchSeqRef.current++;
+    engineModeRef.current = 'none';
+    setCameraLoading(false);
     stopRemoteCameraSession();
     cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
     cameraStreamRef.current = null;
@@ -1757,6 +1763,11 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     return true;
   }, [facecamConfig.performanceMode, showNotice]);
 
+  const facecamConfigRef = useRef(facecamConfig);
+  facecamConfigRef.current = facecamConfig;
+  const openWebRtcCameraRef = useRef(openWebRtcCamera);
+  openWebRtcCameraRef.current = openWebRtcCamera;
+
   const toggleCamera = useCallback(async () => {
     if (cameraActive) {
       stopCamera();
@@ -1764,6 +1775,7 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     }
     setCameraLoading(true);
     setCameraError(null);
+    const seq = ++engineSwitchSeqRef.current;
     try {
       const constrained =
         facecamConfig.performanceMode === 'fluid' ||
@@ -1771,12 +1783,14 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
 
       if (shouldUseNativeCamera) {
         const res = await startNativeCamera(constrained);
+        if (seq !== engineSwitchSeqRef.current) return;
         if (!res.ok) {
           const msg = res.error || 'No se pudo iniciar CameraX GPU.';
           setCameraError(msg);
           showNotice(msg, 'error');
           return;
         }
+        engineModeRef.current = 'native';
         setNativeCameraActive(true);
         setNativeHwCaps(getNativeCameraCapabilities());
         setCameraActive(true);
@@ -1788,12 +1802,18 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       }
 
       const ok = await openWebRtcCamera();
-      if (!ok) return;
+      if (seq !== engineSwitchSeqRef.current || !ok) return;
+      engineModeRef.current = 'webrtc';
       setNativeCameraActive(false);
       setCameraActive(true);
       setFacecamConfig((prev) => ({ ...prev, enabled: true }));
       setNativeKeepScreenOn(true);
-      showNotice('Cámara activada con Belleza IA Pro · GPU', 'info');
+      showNotice(
+        facecamConfig.photoAvatar.enabled
+          ? 'Cámara oculta activa para rastrear gestos del Avatar'
+          : 'Cámara activada con Belleza IA Pro · GPU',
+        'info'
+      );
     } catch (err) {
       const msg =
         err instanceof DOMException && err.name === 'NotAllowedError'
@@ -1804,7 +1824,9 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
       setCameraError(msg);
       showNotice(msg, 'error');
     } finally {
-      setCameraLoading(false);
+      if (seq === engineSwitchSeqRef.current) {
+        setCameraLoading(false);
+      }
     }
   }, [
     cameraActive,
@@ -1815,63 +1837,75 @@ export const LivePresentationModal: React.FC<LivePresentationModalProps> = ({
     stopCamera,
   ]);
 
-  // Seamless handoff between native CameraX GPU and WebGL IA (for Virtual BG or Recording)
+  // Seamless handoff between native CameraX GPU and WebGL IA (for Avatar, Virtual BG, Auto-Frame, or Recording)
   useEffect(() => {
-    if (!cameraActive || shouldUseNativeCamera === nativeCameraActive) return;
-    let cancelled = false;
+    if (!cameraActive) {
+      engineModeRef.current = 'none';
+      return;
+    }
+    const targetMode: 'native' | 'webrtc' = shouldUseNativeCamera ? 'native' : 'webrtc';
+    if (engineModeRef.current === targetMode) return;
+
+    const seq = ++engineSwitchSeqRef.current;
 
     const switchEngine = async () => {
       setCameraLoading(true);
       setCameraError(null);
       try {
-        if (nativeCameraActive && !shouldUseNativeCamera) {
+        if (targetMode === 'webrtc') {
           hideNativeCameraRect();
           stopNativeCamera();
           setNativeCameraActive(false);
           setNativeHwCaps(null);
-          await new Promise((r) => window.setTimeout(r, 140));
-          if (cancelled) return;
-          const ok = await openWebRtcCamera();
-          if (!ok && !cancelled) {
+          engineModeRef.current = 'none';
+          await new Promise((r) => window.setTimeout(r, 150));
+          if (seq !== engineSwitchSeqRef.current) return;
+          const ok = await openWebRtcCameraRef.current();
+          if (seq !== engineSwitchSeqRef.current) return;
+          if (ok) {
+            engineModeRef.current = 'webrtc';
+          } else {
             setCameraActive(false);
           }
-        } else if (!nativeCameraActive && shouldUseNativeCamera) {
+        } else {
           cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
           cameraStreamRef.current = null;
           if (cameraVideoRef.current) {
             cameraVideoRef.current.srcObject = null;
           }
-          await new Promise((r) => window.setTimeout(r, 140));
-          if (cancelled) return;
+          engineModeRef.current = 'none';
+          await new Promise((r) => window.setTimeout(r, 150));
+          if (seq !== engineSwitchSeqRef.current) return;
+          const cfg = facecamConfigRef.current;
           const constrained =
-            facecamConfig.performanceMode === 'fluid' ||
-            (facecamConfig.performanceMode === 'auto' && detectConstrainedDevice());
+            cfg.performanceMode === 'fluid' ||
+            (cfg.performanceMode === 'auto' && detectConstrainedDevice());
           const res = await startNativeCamera(constrained);
-          if (cancelled) return;
+          if (seq !== engineSwitchSeqRef.current) return;
           if (res.ok) {
+            engineModeRef.current = 'native';
             setNativeCameraActive(true);
             setNativeHwCaps(getNativeCameraCapabilities());
-            syncNativeBeautyConfig(facecamConfig, false);
+            syncNativeBeautyConfig(cfg, false);
           } else {
             setCameraError(res.error || 'No se pudo reactivar CameraX GPU.');
           }
         }
       } catch (err) {
-        if (!cancelled) {
+        if (seq === engineSwitchSeqRef.current) {
           setCameraError(
             err instanceof Error ? err.message : 'Error al alternar motor de cámara.'
           );
         }
       } finally {
-        if (!cancelled) setCameraLoading(false);
+        if (seq === engineSwitchSeqRef.current) {
+          setCameraLoading(false);
+        }
       }
     };
 
     void switchEngine();
-    return () => {
-      cancelled = true;
-    };
-  }, [cameraActive, shouldUseNativeCamera, nativeCameraActive, openWebRtcCamera, facecamConfig]);
+  }, [cameraActive, shouldUseNativeCamera]);
 
   const anyOverlayBlockingStage =
     studioPopoverOpen ||
